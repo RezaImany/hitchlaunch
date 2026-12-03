@@ -1,0 +1,20 @@
+# HitchLaunch provider metadata: the source of truth for the README checklist (bin/hitchlaunch catalog).
+name: desec
+display_name: "deSEC"
+category: dns
+status: ready
+layer: glue
+engine: dns
+verified: fake-api
+terraform_provider: "Valodim/desec"
+iac: community
+free_tier_type: always-free
+free_tier: "Free DNS hosting with API and DNSSEC"
+card_required: "no"
+url: "https://desec.io/"
+secrets: "DESEC_TOKEN=deSEC API token"
+last_verified: "2026-10-18"
+notes: null
+sources:
+  - "https://github.com/ripienaar/free-for-dev (2026-10-18)"
+  - "registry.terraform.io (checked 2026-10-18)"

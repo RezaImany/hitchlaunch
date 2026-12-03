@@ -1,0 +1,14 @@
+# Copy to terraform.tfvars and fill in (it is git-ignored).
+# Needs CLOUDFLARE_API_TOKEN in .hitchlaunch/.env (permissions: providers/cloudflare/README.md).
+
+# The names of everything this stack creates start with the project name. hitchlaunch
+# init wrote the same one into each stack.
+name_prefix = "backend-app"
+
+zone = "example.com"   # a domain already on your Cloudflare account
+
+# https://api.example.com -> port 8080, where compose.yaml publishes the app, on whichever
+# target hitchlaunch up put it. Add host = "oci-main" to pin the route to one.
+routes = {
+  "api.example.com" = { app = "api", port = 8080 }
+}

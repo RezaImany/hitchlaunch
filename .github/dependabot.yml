@@ -1,0 +1,28 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: terraform
+    directories:
+      - /providers/*/stack
+      - /providers/*/modules/*
+      - /shared/modules/*
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 4
+    groups:
+      provider-updates:
+        patterns: ["*"]
+        update-types: [minor, patch]

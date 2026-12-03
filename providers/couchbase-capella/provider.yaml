@@ -1,0 +1,21 @@
+# HitchLaunch provider metadata: the source of truth for the README checklist (bin/hitchlaunch catalog).
+name: couchbase-capella
+display_name: "Couchbase Capella"
+category: databases
+status: ready
+layer: service
+terraform_provider: "couchbasecloud/couchbase-capella"
+iac: partner
+free_tier_type: always-free
+free_tier: "One free Capella operational cluster per organisation, no time limit, no card; deleted after 30 days without activity. Storage figure unverified (the pricing page said 8 GB, a third party said 1 GB)"
+card_required: "no"
+url: "https://www.couchbase.com/pricing/"
+secrets: "CAPELLA_AUTHENTICATION_TOKEN=Couchbase Capella API token"
+last_verified: "2026-11-08"
+notes: "The Capella pricing page returned 403; limits come from Couchbase docs and blog via search. Storage cap unverified."
+sources:
+  - "https://github.com/ripienaar/free-for-dev (2026-10-18)"
+  - "registry.terraform.io (checked 2026-10-18)"
+  - "docs.couchbase.com/cloud/get-started, couchbase.com/blog/free-tier-capella-dev-available (via search, 2026-11-08)"
+limits:
+  max_clusters: 1

@@ -1,0 +1,24 @@
+# HitchLaunch provider metadata: the source of truth for the README checklist (bin/hitchlaunch catalog).
+name: upstash
+display_name: "Upstash"
+category: databases
+status: ready
+layer: service
+terraform_provider: "upstash/upstash"
+iac: community
+free_tier_type: always-free
+free_tier: "Redis: 1 free database with 250 MB data, 500K commands/month and 10 GB bandwidth/month"
+behavior: always-on
+card_required: "unknown"
+url: "https://upstash.com/pricing"
+secrets: "UPSTASH_EMAIL=Upstash account email; UPSTASH_API_KEY=Upstash API key"
+last_verified: "2026-11-08"
+notes: null
+sources:
+  - "upstash.com/pricing/redis (checked 2026-11-08)"
+  - "https://github.com/ripienaar/free-for-dev (2026-10-18)"
+  - "registry.terraform.io (checked 2026-10-18)"
+limits:
+  max_databases: 1
+  max_data_mb: 250
+  max_commands_per_month: 500000

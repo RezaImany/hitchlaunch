@@ -1,0 +1,21 @@
+# HitchLaunch provider metadata: the source of truth for the README checklist (bin/hitchlaunch catalog).
+name: cloudflare
+display_name: "Cloudflare"
+category: edge
+status: ready
+verified: live
+layer: glue
+node_types: [tunnel, route, zone, bucket]   # a tunnel per host, its routes, the zone, and R2 buckets
+terraform_provider: "cloudflare/cloudflare"
+iac: partner
+free_tier_type: always-free
+free_tier: "DNS for unlimited domains, CDN/SSL/WAF basics, Tunnel, Zero Trust (50 users), Workers 100k requests/day, Pages (unlimited sites and bandwidth), R2 10 GB with no egress fees, D1 5 GB, KV, Queues"
+card_required: "no"
+url: "https://www.cloudflare.com/plans/"
+secrets: "CLOUDFLARE_API_TOKEN=Cloudflare API token"
+last_verified: "2026-10-18"
+notes: "Glue for the hybrid inventory: a Tunnel per host, proxied DNS records and optional Access login, with cloudflared started by hitchlaunch deploy. Provider v5 renamed many resources compared with v4."
+sources:
+  - "https://github.com/ripienaar/free-for-dev (2026-10-18)"
+  - "snapdeploy.dev/state-of-free-hosting (checked 2026-09-28)"
+  - "registry.terraform.io (checked 2026-10-18)"

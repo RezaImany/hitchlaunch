@@ -1,0 +1,23 @@
+# HitchLaunch provider metadata: the source of truth for the README checklist (bin/hitchlaunch catalog).
+name: aiven
+display_name: "Aiven"
+category: databases
+status: ready
+layer: service
+terraform_provider: "aiven/aiven"
+iac: partner
+free_tier_type: always-free
+free_tier: "Free PostgreSQL and Valkey: one service of each type per organisation, single node, 1 CPU, 1 GB RAM, 1 GB disk (PostgreSQL, max_connections 20), powered off after inactivity"
+card_required: "no"
+url: "https://aiven.io/pricing"
+secrets: "AIVEN_TOKEN=Aiven API token"
+last_verified: "2026-11-08"
+notes: "Free MySQL is not on the free-plan page any more (MySQL is on the paid Developer tier). The Terraform plan slug free-1-1gb is unverified."
+sources:
+  - "https://github.com/ripienaar/free-for-dev (2026-10-18)"
+  - "registry.terraform.io (checked 2026-10-18)"
+  - "aiven.io/docs/platform/concepts/free-plan, pg-free-tier, valkey-free-tier (checked 2026-11-08)"
+limits:
+  max_per_engine: 1
+  engines: ["pg", "valkey"]
+  free_plan: "free-1-1gb"

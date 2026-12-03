@@ -1,0 +1,16 @@
+# HitchLaunch provider metadata: the source of truth for the README checklist (bin/hitchlaunch catalog).
+name: contabo
+display_name: "Contabo"
+category: vps
+status: planned
+layer: host
+terraform_provider: "contabo/contabo"
+iac: community
+free_tier_type: none
+free_tier: "No free tier; low-cost VPS"
+card_required: "yes"
+url: "https://contabo.com/en/vps/"
+last_verified: "2026-10-18"
+notes: null
+sources:
+  - "registry.terraform.io (checked 2026-10-18)"

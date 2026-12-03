@@ -1,0 +1,46 @@
+# HitchLaunch provider metadata: the source of truth for the README checklist (bin/hitchlaunch catalog).
+# The `limits` block is also enforced by providers/northflank/stack through preconditions.
+name: northflank
+display_name: "Northflank"
+category: containers
+status: ready
+verified: live
+layer: platform
+arch: amd64
+recommended: true
+terraform_provider: null
+iac: none
+free_tier_type: always-free
+free_tier: "Sandbox: 2 services, 2 jobs and 1 database, always on with no sleeping, plans up to nf-compute-20 (0.2 vCPU, 512 MB) and up to $20/month of resources; no card"
+behavior: always-on
+always_on: "yes"                # the Sandbox is always on with no sleeping (northflank.com/pricing, checked 2026-10-24)
+free_memory_mb: 512             # nf-compute-20, the largest plan a free project gets: 512 MB (api.northflank.com/v1/plans, checked 2026-10-24)
+volumes: "yes"
+card_required: "no"
+url: "https://northflank.com/pricing"
+last_verified: "2026-10-24"
+notes: "No Terraform provider for services (the community Vestmark/northflank provider manages secret groups only), so hitchlaunch deploys through Northflank's API. With a Cloudflare Tunnel, cloudflared takes the second free service."
+sources:
+  - "northflank.com/pricing (Sandbox: 2 services, 2 jobs, 1 database, always on, no card, up to $20/month of resources; checked 2026-10-24)"
+  - "api.northflank.com/v1/plans (nf-compute-10: 0.1 vCPU, 256 MB, $2.70/month; nf-compute-20: 0.2 vCPU, 512 MB, $5.40/month; checked 2026-10-24)"
+  - "github.com/Hennit-Dave/rota/issues/7 (plans above nf-compute-20 are locked on a free project, 2026-10-17)"
+  - "northflank.com/docs/v1/application/network/networking-on-northflank (private ports are reached as <service>:<port> inside a project)"
+  - "northflank.com/docs/v1/application/getting-started/create-a-project (the Sandbox allows one project, checked 2026-10-24)"
+  - "@northflank/js-client 0.12.0 (API endpoints and payloads, checked 2026-10-24)"
+  - "github.com/Vestmark/terraform-provider-northflank (secret groups only, checked 2026-10-24)"
+  - "northflank.com/pricing (volumes listed on the Sandbox, $0.11657 per GB a month, checked 2026-10-25); the default nvme storage class refuses volumes under 6144 MB (live test, 2026-10-25)"
+  - "@northflank/js-client 0.12.0 (volumes: create, update, attach, detach, delete; Project > Volumes > General permissions; createOptions.volumesToAttach, checked 2026-10-25)"
+
+limits:
+  plans: [nf-compute-10, nf-compute-20] # a free project locks the bigger plans
+  max_services: 2
+  # The docs say a Sandbox team gets one project. The pricing page says 2, but the live test
+  # of 2026-10-24 got a 409 for a second one.
+  max_projects: 1
+  # Dollars a month, for deploy's estimate: the Sandbox's resources, each plan, and a GB of
+  # volume. deploy stops when the services and volumes would cost more than the credit.
+  monthly_credit: 20
+  plan_prices: { nf-compute-10: 2.70, nf-compute-20: 5.40, nf-compute-50: 12.00 } # nf-compute-50 from a user report, not checked against /v1/plans
+  # Memory of each plan in MB, to map a Compose memory limit to the smallest plan that holds it.
+  plan_memory: { nf-compute-10: 256, nf-compute-20: 512, nf-compute-50: 1024 }
+  volume_gb_price: 0.11657

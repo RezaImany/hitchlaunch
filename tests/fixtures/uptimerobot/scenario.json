@@ -1,0 +1,219 @@
+{
+  "generic": false,
+  "token": "ur-key-5432",
+  "check": [
+    {
+      "match": "GET /v3/user/me",
+      "status": 200,
+      "body": {
+        "email": "me@example.com"
+      }
+    }
+  ],
+  "create": [
+    {
+      "match": "GET /v3/monitors",
+      "status": 200,
+      "body": {
+        "data": [],
+        "nextLink": null
+      }
+    },
+    {
+      "match": "POST /v3/monitors",
+      "status": 201,
+      "body": {
+        "id": 4711,
+        "friendlyName": "hitchlaunch-hb",
+        "type": "HEARTBEAT",
+        "heartbeatUrl": "https://heartbeat.uptimerobot.com/m4711-mock-key",
+        "tags": [
+          {
+            "id": 1,
+            "name": "hitchlaunch",
+            "color": "#fff",
+            "monitors": []
+          }
+        ]
+      }
+    },
+    {
+      "match": "GET /v3/monitors",
+      "status": 200,
+      "body": {
+        "data": [
+          {
+            "id": 4711,
+            "friendlyName": "hitchlaunch-hb",
+            "type": "HEARTBEAT",
+            "heartbeatUrl": "https://heartbeat.uptimerobot.com/m4711-mock-key",
+            "tags": [
+              {
+                "id": 1,
+                "name": "hitchlaunch",
+                "color": "#fff",
+                "monitors": []
+              }
+            ]
+          }
+        ],
+        "nextLink": null
+      }
+    }
+  ],
+  "destroy": [
+    {
+      "match": "GET /v3/monitors",
+      "status": 200,
+      "body": {
+        "data": [
+          {
+            "id": 4711,
+            "friendlyName": "hitchlaunch-hb",
+            "tags": [
+              {
+                "id": 1,
+                "name": "hitchlaunch"
+              }
+            ]
+          },
+          {
+            "id": 4712,
+            "friendlyName": "hitchlaunch-mine",
+            "tags": []
+          }
+        ],
+        "nextLink": null
+      }
+    },
+    {
+      "match": "DELETE /v3/monitors/4711",
+      "status": 200,
+      "body": null
+    }
+  ],
+  "monitors-sync": [
+    {
+      "match": "GET /v3/monitors",
+      "status": 200,
+      "body": {
+        "data": [],
+        "nextLink": null
+      }
+    },
+    {
+      "match": "POST /v3/monitors",
+      "status": 201,
+      "times": 2,
+      "body": {
+        "id": 31,
+        "friendlyName": "hitchlaunch-api.example.com",
+        "type": "HTTP"
+      }
+    }
+  ],
+  "monitors-resync": [
+    {
+      "match": "GET /v3/monitors",
+      "status": 200,
+      "body": {
+        "data": [
+          {
+            "id": 31,
+            "friendlyName": "hitchlaunch-api.example.com",
+            "type": "HTTP",
+            "url": "https://api.example.com",
+            "status": "UP",
+            "tags": [
+              {
+                "id": 1,
+                "name": "hitchlaunch"
+              }
+            ]
+          },
+          {
+            "id": 32,
+            "friendlyName": "hitchlaunch-old.example.com",
+            "type": "HTTP",
+            "url": "https://old.example.com",
+            "status": "DOWN",
+            "tags": [
+              {
+                "id": 1,
+                "name": "hitchlaunch"
+              }
+            ]
+          },
+          {
+            "id": 33,
+            "friendlyName": "hitchlaunch-hb",
+            "type": "HEARTBEAT",
+            "tags": [
+              {
+                "id": 1,
+                "name": "hitchlaunch"
+              }
+            ]
+          },
+          {
+            "id": 34,
+            "friendlyName": "other-x.example.com",
+            "type": "HTTP",
+            "url": "https://x.example.com",
+            "status": "UP",
+            "tags": [
+              {
+                "id": 2,
+                "name": "other"
+              }
+            ]
+          }
+        ],
+        "nextLink": null
+      }
+    },
+    {
+      "match": "DELETE /v3/monitors/32",
+      "status": 204,
+      "body": null
+    },
+    {
+      "match": "POST /v3/monitors",
+      "status": 201,
+      "body": {
+        "id": 35,
+        "friendlyName": "hitchlaunch-vip.example.com",
+        "type": "HTTP"
+      }
+    },
+    {
+      "match": "DELETE /v3/monitors/31",
+      "status": 204,
+      "body": null
+    }
+  ],
+  "monitors-status": [
+    {
+      "match": "GET /v3/monitors",
+      "status": 200,
+      "body": {
+        "data": [
+          {
+            "id": 31,
+            "friendlyName": "hitchlaunch-api.example.com",
+            "type": "HTTP",
+            "url": "https://api.example.com",
+            "status": "LOOKS_DOWN",
+            "tags": [
+              {
+                "id": 1,
+                "name": "hitchlaunch"
+              }
+            ]
+          }
+        ],
+        "nextLink": null
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+# Written by hitchlaunch init: state, secrets and local files stay out of git. The tfvars
+# and known_hosts are committed so CI runs the same config; hitchlaunch doctor checks for secrets, which go in .hitchlaunch/.env here and in GitHub secrets there.
+*/terraform.tfstate
+*/terraform.tfstate.*
+*/.terraform/
+.env
+*.env
+inventory.json
+*/wait.log
+*/wait.state
+*/approved.json
+*.tfplan
+backups/
+up-move.state

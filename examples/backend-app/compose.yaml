@@ -1,0 +1,20 @@
+# The app hitchlaunch deploys. Replace the image with your backend's (public, or private
+# on GHCR or Docker Hub; see ../../docs/deploy-a-container.md).
+services:
+  api:
+    image: traefik/whoami:v1.12.0
+    mem_limit: 512m
+    ports:
+      # Only cloudflared, on the same host, needs to reach the app, so the port is
+      # published on 127.0.0.1 and nothing is open to the internet.
+      - "127.0.0.1:8080:80"
+    restart: unless-stopped
+
+    # A real backend usually also has these:
+    # env_file: .env               # written by hitchlaunch deploy from .hitchlaunch/api.env
+    # volumes:
+    #   - ./data:/data             # ends up in /opt/hitchlaunch/apps/api/data on the host
+    # healthcheck:                 # deploy waits until it passes
+    #   test: ["CMD", "wget", "-qO-", "http://127.0.0.1:80/health"]
+    #   interval: 10s
+    #   retries: 6

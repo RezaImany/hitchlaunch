@@ -1,0 +1,85 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is git-ignored.
+# The presence of terraform.tfvars is what makes `bin/hitchlaunch apply all` include OCI.
+
+region       = "eu-frankfurt-1"                        # your HOME region (Console > Tenancy details)
+tenancy_ocid = "ocid1.tenancy.oc1..aaaaaaaa..."        # grep tenancy ~/.oci/config
+
+# Credentials come from the DEFAULT profile in ~/.oci/config. To use another one, such as
+# the API key that `oci setup bootstrap --profile-name hitchlaunch` creates:
+# oci_config_profile = "hitchlaunch"
+# A session from `oci session authenticate` ends hours after you sign in, as many as the
+# tenancy allows (8 is common; hitchlaunch doctor shows when). For one, set its profile above
+# and add:
+# oci_auth = "SecurityToken"
+
+# A budget alert is created before the first VM: you are emailed when the tenancy's spend
+# reaches budget_amount (default $1) or is forecast to. Always Free costs $0, so an email
+# means something is billed. Without an address no budget is created.
+budget_alert_emails = ["you@example.com"]
+
+ssh_public_keys = [
+  "ssh-ed25519 AAAA... you@laptop",
+]
+
+# Lock SSH down to your IP, or set [] and use Tailscale only.
+ssh_source_cidrs = ["0.0.0.0/0"]
+
+# Behind a Cloudflare Tunnel no port needs to be open: ingress_tcp_ports = []
+ingress_tcp_ports = [80, 443]
+
+# Out of capacity? hitchlaunch apply --wait-for-capacity can settle for less: after every
+# availability domain has been tried with the size below, it tries each of these in turn, then
+# starts over. A host made at a smaller size stays that size; set ocpus and memory_in_gbs to
+# match afterwards, or the next plan resizes it.
+# capacity_fallbacks = [
+#   { ocpus = 1, memory_in_gbs = 6 },
+#   { ocpus = 1, memory_in_gbs = 4 },
+# ]
+
+# --- Layouts that fit Always Free (2 A1 OCPUs / 12 GB, 2 micros, 200 GB storage) ---
+
+# A) One Arm host with everything (default)
+instances = {
+  main = {
+    shape          = "VM.Standard.A1.Flex"
+    ocpus          = 2
+    memory_in_gbs  = 12
+    boot_volume_gb = 100
+
+    apps = {
+      whoami = {
+        compose = <<-YAML
+          services:
+            whoami:
+              image: traefik/whoami
+              ports: ["80:80"]
+              restart: unless-stopped
+        YAML
+      }
+    }
+  }
+}
+
+# B) Arm host + two AMD micros (e.g. for monitoring, a VPN exit node, a reverse proxy)
+# instances = {
+#   main   = { shape = "VM.Standard.A1.Flex", ocpus = 2, memory_in_gbs = 12, boot_volume_gb = 100 }
+#   edge-1 = { shape = "VM.Standard.E2.1.Micro", boot_volume_gb = 50, swap_size_gb = 2 }
+#   edge-2 = { shape = "VM.Standard.E2.1.Micro", boot_volume_gb = 50, swap_size_gb = 2 }
+# }
+
+# C) Two small Arm hosts (1 OCPU / 6 GB each), e.g. for a two-node cluster
+# instances = {
+#   node-1 = { ocpus = 1, memory_in_gbs = 6, boot_volume_gb = 100 }
+#   node-2 = { ocpus = 1, memory_in_gbs = 6, boot_volume_gb = 100 }
+# }
+
+# Optional: join every host to your tailnet on first boot.
+# User data stays readable on the host, so use a key that stops working: one-off for one
+# host, reusable with a short expiry for several. Not ephemeral: Tailscale removes those
+# nodes after half an hour offline.
+# tailscale_auth_key = "tskey-auth-..."
+
+# Optional: a quota in the tenancy that lets only the Always Free compute shapes be launched, so OCI refuses the rest
+# even on a pay-as-you-go account (a budget alert only reports a charge). It also stops you launching a machine you meant
+# to pay for. See modules/quota-guard/README.md.
+# quota_guard = true

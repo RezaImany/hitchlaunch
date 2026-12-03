@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Run HitchLaunch
+description: Run HitchLaunch in a workflow, with the project's state store and the HITCHLAUNCH_BUNDLE secret
+branding:
+  icon: cloud
+  color: green
+
+inputs:
+  run:
+    description: The HitchLaunch command to run, e.g. deploy, status or ci resume
+    required: true
+  bundle:
+    description: The HITCHLAUNCH_BUNDLE secret (hitchlaunch ci secrets makes it), for projects that keep everything in one secret instead of one secret per credential
+    required: false
+    default: ""
+  tool:
+    description: tofu or terraform, whichever the project uses
+    required: false
+    default: tofu
+  version:
+    description: Its version, the same as on the machine you work on; empty for the latest
+    required: false
+    default: ""
+
+outputs:
+  url:
+    description: The address hitchlaunch up put the app at (the first, when there are several), once it answered
+    value: ${{ steps.hitchlaunch.outputs.url }}
+  urls:
+    description: All the addresses, separated by spaces
+    value: ${{ steps.hitchlaunch.outputs.urls }}
+
+runs:
+  using: composite
+  steps:
+    - if: inputs.tool == 'tofu'
+      uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+      with:
+        tofu_version: ${{ inputs.version || 'latest' }}
+        tofu_wrapper: false
+    - if: inputs.tool == 'terraform'
+      uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+      with:
+        terraform_version: ${{ inputs.version || 'latest' }}
+        terraform_wrapper: false
+    - id: hitchlaunch
+      shell: bash
+      env:
+        HITCHLAUNCH_BUNDLE: ${{ inputs.bundle }}
+        HITCHLAUNCH_TF: ${{ inputs.tool }}
+        HITCHLAUNCH_RUN: ${{ inputs.run }}
+        # Used by ci resume.
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        hitchlaunch="$GITHUB_ACTION_PATH/bin/hitchlaunch"
+        "$hitchlaunch" ci restore
+        if [ -z "$HITCHLAUNCH_SSH_KEY" ] && [ -f "$HOME/.ssh/hitchlaunch_deploy" ]; then export HITCHLAUNCH_SSH_KEY="$HOME/.ssh/hitchlaunch_deploy"; fi
+        read -ra args <<< "$HITCHLAUNCH_RUN"
+        # Configuration checks need no credentials.
+        case "${args[0]:-}" in
+          check|verify|help|version|agent|list) ;;
+          *) "$hitchlaunch" ci needs ;;
+        esac
+        "$hitchlaunch" "${args[@]}"
