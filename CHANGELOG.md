@@ -6,6 +6,8 @@ Notable changes to HitchLaunch. Releases follow [Semantic Versioning](https://se
 
 ### Maintenance
 
+- CI checks shell scripts with a pinned ShellCheck version, keeps downloaded providers outside the checkout, and uses OCI test fixtures that follow the provider schema.
+
 - The README opens with an offline hosting comparison using the example app's 512 MB Compose limit.
 - AI app adoption has one maintained skill, used directly or embedded by `hitchlaunch agent`. It preserves existing deployments, covers runtime secrets and service provisioning, and gates CI deployment while state migration is pending. The README includes a copyable adoption request.
 - The README now teaches the setup wizard, credentials, building blocks and CI/CD. Its architecture shows runtime connections between components from different providers, with a separate setup and usage flow. A getting-started guide covers credentials, runtime secrets in CI and operations.

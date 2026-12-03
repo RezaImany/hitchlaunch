@@ -2445,15 +2445,6 @@ TFVARS
   contains "$out" "ok    HITCHLAUNCH_BACKUP_PASSPHRASE is set"
 }
 
-# The CLI's shellcheck findings may be fewer than tests/shellcheck.baseline, never more. Lower the number when some are fixed.
-test_shellcheck_findings_do_not_grow() {
-  local now baseline
-  command -v shellcheck >/dev/null || { echo "(shellcheck isn't installed: skipped)" >&2; return 0; }
-  baseline="$(cat "$ROOT/tests/shellcheck.baseline")"
-  now="$( (shellcheck -f gcc "$CLI" 2>&1 || true) | wc -l | tr -d ' ')"
-  [[ "$now" -le "$baseline" ]] || { echo "shellcheck finds $now things in bin/hitchlaunch, $baseline at the baseline (tests/shellcheck.baseline): fix the new ones" >&2; return 1; }
-}
-
 # The files the public tree has: tracked ones, and new ones git does not ignore (so the test also sees what is
 # about to be committed). One path per line, in $1. Not a checkout of git: returns 1.
 public_files() {
@@ -7242,22 +7233,22 @@ test_state_init_sets_up_a_store() {
   fails ci_in "$p" state init dropbox
 }
 
-# installed_copy <version>: hitchlaunch as an install leaves it, a copy marked with .version
+# installed_copy <test-dir> <version>: hitchlaunch as an install leaves it, with .version
 installed_copy() {
-  local dir="$WORK/installed/$1" f
+  local dir="$1/installed/$2" f
   if [[ ! -d "$dir" ]]; then
     mkdir -p "$dir/bin"
     for f in "$ROOT"/*; do [[ "$(basename "$f")" == bin ]] || ln -s "$f" "$dir/"; done
     cp "$CLI" "$dir/bin/"
-    echo "$1" > "$dir/.version"
+    echo "$2" > "$dir/.version"
   fi
   echo "$dir"
 }
 
-# source_repo: a git repository of releases v1.9.0 and v1.10.0 and a commit on main after
+# source_repo <test-dir>: a Git repository of releases v1.9.0 and v1.10.0 and a commit on main after
 # them, each with a CLI that only says which one it is
 source_repo() {
-  local src="$WORK/source" v
+  local src="$1/source" v
   if [[ ! -d "$src" ]]; then
     mkdir -p "$src/bin"
     git -C "$src" init -q -b main
@@ -7274,14 +7265,15 @@ source_repo() {
 
 # versions_in <dir> <cli> [args...]: run a hitchlaunch with its versions in <dir>/home
 versions_in() {
-  local dir="$1"; shift
-  (cd "$dir" && HITCHLAUNCH_SOURCE="$(source_repo)" HITCHLAUNCH_HOME="$dir/home" HITCHLAUNCH_BIN="$dir/bin" "$@")
+  local dir="$1" source; shift
+  source="$(source_repo "$dir")" || return
+  (cd "$dir" && HITCHLAUNCH_SOURCE="$source" HITCHLAUNCH_HOME="$dir/home" HITCHLAUNCH_BIN="$dir/bin" "$@")
 }
 
 # init pins the project to the installed hitchlaunch that made it.
 test_init_pins_the_installed_version() {
   local p="$WORK/pin-init" copy out
-  copy="$(installed_copy v1.0.0)"
+  copy="$(installed_copy "$p" v1.0.0)"
   mkdir -p "$p"
   versions_in "$p" "$copy/bin/hitchlaunch" init cloudflare >/dev/null 2>&1
   equals "$(cat "$p/.hitchlaunch/version")" "v1.0.0"
@@ -7297,7 +7289,7 @@ test_init_pins_the_installed_version() {
 # checkout runs its own code.
 test_a_pinned_version_runs_instead() {
   local p="$WORK/pin-run" copy sha out
-  copy="$(installed_copy v1.0.0)"
+  copy="$(installed_copy "$p" v1.0.0)"
   mkdir -p "$p/.hitchlaunch"
   echo v1.9.0 > "$p/.hitchlaunch/version"
   equals "$(versions_in "$p" "$copy/bin/hitchlaunch" status 2>/dev/null)" "v1.9.0: status"
@@ -7307,7 +7299,7 @@ test_a_pinned_version_runs_instead() {
   out="$(versions_in "$p" "$copy/bin/hitchlaunch" deploy oci 2>&1)"
   equals "$out" "v1.9.0: deploy oci"
   contains "$(versions_in "$p" "$copy/bin/hitchlaunch" version)" "the project pins v1.9.0, which runs instead"
-  sha="$(git -C "$(source_repo)" rev-parse main)"
+  sha="$(git -C "$(source_repo "$p")" rev-parse main)"
   echo "$sha" > "$p/.hitchlaunch/version"
   equals "$(versions_in "$p" "$copy/bin/hitchlaunch" list 2>/dev/null)" "next: list"
   contains "$(versions_in "$p" "$CLI" version)" "the project pins $sha; this checkout runs its own code"
@@ -7324,7 +7316,7 @@ test_a_pinned_version_runs_instead() {
 # upgrade installs the latest release (or the one named) as the command, and pins the project.
 test_upgrade_installs_and_pins() {
   local p="$WORK/pin-upgrade" copy out
-  copy="$(installed_copy v1.0.0)"
+  copy="$(installed_copy "$p" v1.0.0)"
   mkdir -p "$p/.hitchlaunch"
   echo v1.0.0 > "$p/.hitchlaunch/version"
   out="$(versions_in "$p" "$copy/bin/hitchlaunch" upgrade 2>&1)"
@@ -7333,7 +7325,7 @@ test_upgrade_installs_and_pins() {
   equals "$(cat "$p/.hitchlaunch/version")" "v1.10.0"
   equals "$("$p/bin/hitchlaunch" x)" "v1.10.0: x"
   versions_in "$p" "$copy/bin/hitchlaunch" upgrade main >/dev/null 2>&1
-  equals "$(cat "$p/.hitchlaunch/version")" "$(git -C "$(source_repo)" rev-parse main)"
+  equals "$(cat "$p/.hitchlaunch/version")" "$(git -C "$(source_repo "$p")" rev-parse main)"
   equals "$("$p/bin/hitchlaunch" x)" "next: x"
   # Never over a command that isn't hitchlaunch's link.
   rm "$p/bin/hitchlaunch" && touch "$p/bin/hitchlaunch"
@@ -7344,7 +7336,7 @@ test_upgrade_installs_and_pins() {
 # A wait that is running reads the hitchlaunch script as it goes, so upgrade does not replace it.
 test_upgrade_waits_for_a_running_wait() {
   local p="$WORK/pin-upgrade-wait" copy out
-  copy="$(installed_copy v1.0.0)"
+  copy="$(installed_copy "$p" v1.0.0)"
   mkdir -p "$p/.hitchlaunch/oci"
   echo v1.0.0 > "$p/.hitchlaunch/version"
   printf 'state=waiting\npid=%s\n' "$$" > "$p/.hitchlaunch/oci/wait.state"
@@ -8493,7 +8485,7 @@ free_mb() { # memory this process can still use, in MB; empty when it can't tell
   echo "$m"
 }
 default_jobs() {
-  local n mem load idle
+  local n mem load
   n="$(ncpu)"
   mem="$(free_mb)"
   if [[ "$mem" =~ ^[0-9]+$ ]]; then [[ $((mem / 300)) -ge $n ]] || n=$((mem / 300)); fi
