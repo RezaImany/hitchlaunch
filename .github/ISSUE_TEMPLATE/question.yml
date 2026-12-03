@@ -1,0 +1,13 @@
+name: Question or idea
+description: Ask for help using HitchLaunch or suggest an improvement
+body:
+  - type: markdown
+    attributes:
+      value: Remove tokens, keys, and state data from anything you share.
+  - type: textarea
+    id: question
+    attributes:
+      label: What are you trying to do?
+      description: Describe your question or idea and tell us what you have tried.
+    validations:
+      required: true
