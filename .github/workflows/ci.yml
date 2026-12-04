@@ -129,6 +129,7 @@ jobs:
           version: ${{ env.TOFU_VERSION }}
 
   image:
+    name: runner image smoke test
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
