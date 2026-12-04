@@ -1913,28 +1913,39 @@ test_detached_wait_and_status() {
 # A wait that gets a SIGTERM or SIGHUP says which signal ended it (not just "stopped"), and
 # a wait that is gone without a word says what that usually means.
 test_wait_says_which_signal_ended_it() {
-  local p="$WORK/signal" pid sig bg
+  local p="$WORK/signal" state pid sig bg plan
+  state="$p/.hitchlaunch/oci/wait.state"
   capacity_project "$p"
+  plan="$(plan_with 'oci_core_instance.this["main"] create')"
   for sig in HUP TERM; do
-    rm -f "$p/.hitchlaunch/oci/wait.state"
-    FAKE_PLAN="$(plan_with 'oci_core_instance.this["main"] create Xyz:UK-LONDON-1-AD-1')" hitchlaunch_in "$p" plan oci --out .hitchlaunch/oci/reviewed.tfplan
-    FAKE_SLEEP_BLOCK=1 FAKE_APPLY="$(printf 'capacity %.0s' $(seq 1 3000))" FAKE_PLAN="$(plan_with 'oci_core_instance.this["main"] create Xyz:UK-LONDON-1-AD-1')" \
-      hitchlaunch_in "$p" apply oci --plan .hitchlaunch/oci/reviewed.tfplan --wait-for-capacity >/dev/null 2>&1 &
+    rm -f "$state" "$p/fake.log.applies"
+    : > "$p/fake.log"
+    FAKE_PLAN="$plan" hitchlaunch_in "$p" plan oci --out .hitchlaunch/oci/reviewed.tfplan
+    FAKE_SLEEP_BLOCK=1 FAKE_APPLY=capacity FAKE_PLAN="$plan" \
+      hitchlaunch_in "$p" apply oci --plan .hitchlaunch/oci/reviewed.tfplan --wait-for-capacity > "$p/wait-output.log" 2>&1 &
     bg=$!
+    # The PID is published during setup. Wait for the fake sleep to confirm the retry is paused.
     for _ in $(seq 1 100); do
-      pid="$(sed -n 's/^pid=//p' "$p/.hitchlaunch/oci/wait.state" 2>/dev/null || true)"
-      [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && break
+      grep -q '^sleep ' "$p/fake.log" && break
+      kill -0 "$bg" 2>/dev/null || break
       /bin/sleep 0.1
     done
-    [[ -n "$pid" ]] || { echo "the wait never wrote its pid:" >&2; cat "$p/.hitchlaunch/oci/wait.state" >&2 || true; return 1; }
+    pid="$(sed -n 's/^pid=//p' "$state" 2>/dev/null || true)"
+    if ! grep -q '^sleep ' "$p/fake.log" || [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
+      echo "the capacity wait never entered its retry pause" >&2
+      cat "$p/wait-output.log" >&2
+      [[ -z "$pid" ]] || kill -TERM "$pid" 2>/dev/null || true
+      wait "$bg" 2>/dev/null || true
+      return 1
+    fi
     kill -$sig "$pid"
     for _ in $(seq 1 600); do
-      [[ "$(sed -n 's/^state=//p' "$p/.hitchlaunch/oci/wait.state" || true)" != "stopped" ]] || break
+      [[ "$(sed -n 's/^state=//p' "$state" || true)" != "stopped" ]] || break
       /bin/sleep 0.1
     done
     # the wait is gone before the next round starts, so nothing of this one is left to write
     wait "$bg" 2>/dev/null || true
-    contains "$(sed -n 's/^last=//p' "$p/.hitchlaunch/oci/wait.state")" "got SIG$sig" || { echo "wait.state after SIG$sig:" >&2; cat "$p/.hitchlaunch/oci/wait.state" >&2; return 1; }
+    contains "$(sed -n 's/^last=//p' "$state")" "got SIG$sig" || { echo "wait.state after SIG$sig:" >&2; cat "$state" "$p/wait-output.log" >&2; return 1; }
   done
   # A pid that is gone while the state says waiting: killed or lost its machine.
   printf 'state=waiting\npid=999999\nstarted=%s\nupdated=%s\nattempt=497\nlast=out of host capacity\nnext=\nlog=\nsession=\n' "$(date +%s)" "$(date +%s)" > "$p/.hitchlaunch/oci/wait.state"
