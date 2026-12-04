@@ -6,6 +6,7 @@ Notable changes to HitchLaunch. Releases follow [Semantic Versioning](https://se
 
 ### Maintenance
 
+- The capacity-wait signal test waits for a retry pause before sending the signal.
 - The CI runner-image smoke test has a distinct status check name for branch protection.
 - CI can be run manually on the current commit after a repository visibility change.
 - GitHub Issues has a form for questions and ideas, alongside the existing bug and provider forms.
