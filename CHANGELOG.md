@@ -6,6 +6,7 @@ Notable changes to HitchLaunch. Releases follow [Semantic Versioning](https://se
 
 ### Maintenance
 
+- CI can be run manually on the current commit after a repository visibility change.
 - GitHub Issues has a form for questions and ideas, alongside the existing bug and provider forms.
 - CI checks shell scripts with a pinned ShellCheck version, keeps downloaded providers outside the checkout, and uses OCI test fixtures that follow the provider schema.
 
