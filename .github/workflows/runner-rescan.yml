@@ -55,3 +55,37 @@ jobs:
           path: ${{ runner.temp }}/runner-scan/
           if-no-files-found: ignore
           retention-days: 90
+
+  fixture-retention:
+    if: github.event_name == 'schedule' && vars.LIVE_RENDER_POST_MERGE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Remove expired versions of the public test fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_TYPE: ${{ github.event.repository.owner.type }}
+        run: |
+          case "$OWNER_TYPE" in
+            Organization) owner="orgs/$GITHUB_REPOSITORY_OWNER" ;;
+            User) owner="users/$GITHUB_REPOSITORY_OWNER" ;;
+            *) exit 1 ;;
+          esac
+          repo=${GITHUB_REPOSITORY#*/}
+          endpoint="$owner/packages/container/${repo,,}-live-fixture/versions"
+          versions=$(gh api --paginate --slurp "$endpoint?per_page=100")
+          expired=$(jq -r --arg cutoff "$(date -u -d '30 days ago' '+%Y-%m-%dT%H:%M:%SZ')" '
+            .[][] | select(.updated_at < $cutoff)
+            | select(.metadata.container.tags | length > 0 and all(.[]; test("^run-[0-9]+-[0-9]+-v[12]$")))
+            | .id
+          ' <<< "$versions")
+          count=0
+          while IFS= read -r id; do
+            [[ -n "$id" ]] || continue
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh api --method DELETE "$endpoint/$id"
+            count=$((count + 1))
+          done <<< "$expired"
+          printf 'Removed %s expired fixture versions.\n' "$count" >> "$GITHUB_STEP_SUMMARY"
