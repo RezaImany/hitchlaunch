@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | ✅ Implemented (not yet run against a real account) |
+| **Status** | ✅ Implemented and verified live |
 | **Category** | Containers & PaaS |
 | **Layer** | `platform`: runs your apps' images without a VM; deploy goes through its API |
 | **Free tier** | ♾️ Always free (within limits), asleep when idle |
@@ -60,8 +60,6 @@ name that lacks it stops the deploy, and `destroy` leaves it alone.
   healthcheck command.
 - Cold starts of about a minute after 15 idle minutes.
 - `entrypoint` can't be replaced, only `command`; the deploy stops before sending anything.
-- Not run against a real account: the request bodies come from Render's OpenAPI spec, and the
-  tests run against a fake API.
 
 ## Tests
 
@@ -70,7 +68,18 @@ deploy, update, status, private logins, foreign services and failed deploys agai
 
 ## Live runs
 
-The [live-test guide](../../docs/live-tests.md) describes the GitHub Actions lifecycle, the empty
-Hobby workspace it uses and recovery for interrupted attempts. The first real-account run is
-pending. This section will record the date, commit, region, image digests, HTTPS verification and
-cleanup once the run is complete.
+On December 5, 2026, HitchLaunch verified one Free web service in Oregon from commit
+`e9f5fae5b3a27effa8040ac8da36cc44c431bc56`. Both images returned their expected response at
+`https://hl-47568706909-1-web.onrender.com`. The redeploy kept the same service ID,
+`srv-dca82o7lk1mc739cg5n0`. After teardown, the Render API confirmed that the service was absent.
+[GitHub Actions run](https://github.com/RezaImany/hitchlaunch/actions/runs/47568706909)
+
+| HTTPS response | Image digest |
+| --- | --- |
+| `hitchlaunch-live-v1` | `sha256:3d5a373360ef98dc92a649a5b224a09372843f4547e7d1786e84838241f7edb1` |
+| `hitchlaunch-live-v2` | `sha256:5783ee917b072dea0b07ed0d20e2101f44447bf1296d8cee58c96c0b4f744dd1` |
+
+An earlier approved run created a service and hit an HTTP 403 reading its environment variables.
+After the key scope was corrected, the cleanup-only workflow verified removal of that service.
+[Recovery run](https://github.com/RezaImany/hitchlaunch/actions/runs/47519491823) ·
+[Live-test guide](../../docs/live-tests.md)
