@@ -27,3 +27,5 @@ jobs:
     uses: ./.github/workflows/live-render.yml
     with:
       scenario: ${{ inputs.scenario }}
+    secrets:
+      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
