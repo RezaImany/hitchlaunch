@@ -73,8 +73,9 @@ Use [`providers/oci`](../providers/oci/) as the reference.
 
 ## Code and licences
 
-Take ideas freely. Copy code only from MIT, Apache-2.0 or BSD sources, keep their notice, and
-add the source to [`NOTICE`](../NOTICE). An MPL-2.0 file keeps its header and its licence and is
-listed in `NOTICE` too. Do not copy GPL or unlicensed code: read it, then write your own.
+Take ideas freely. If you copy code under a compatible permissive licence such as MIT or BSD,
+keep its notice and add the source to [`NOTICE`](../NOTICE). An MPL-2.0 file keeps its header
+and its licence and is listed in `NOTICE` too. Write your own implementation when the source
+is GPL-licensed or has no licence.
 The same goes for text: a fact and a number are free to use, a sentence from a listing or a
 provider's documentation is not, so put the fact in your own words and keep the source URL.

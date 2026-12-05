@@ -43,9 +43,7 @@ Follow [docs/adding-a-provider.md](docs/adding-a-provider.md). In short:
   `acknowledge_*` opt-in.
 - Sign off every commit (`git commit -s`): that is the [Developer Certificate of Origin](https://developercertificate.org/),
   and says you wrote the change or have the right to submit it under `AGPL-3.0-only`.
-- Only copy code from compatibly licensed sources (MIT, Apache-2.0, BSD), keep their notice and add the source to
-  [NOTICE](NOTICE). An MPL-2.0 file keeps its header and its licence and is listed there too. Never copy GPL or
-  unlicensed code.
+- Follow the [licence and notice requirements](docs/adding-a-provider.md#code-and-licences) when copying code or text.
 - Out of scope for now: LLM APIs and inference platforms, app-level SaaS such as auth or
   email, anything that automates account creation or dodges a provider's terms, and licence keys, a "pro" flag or an
   `ee/` folder.

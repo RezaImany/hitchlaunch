@@ -23,6 +23,10 @@ Public repositories publish a GitHub provenance attestation for the runner. A pr
 
 ## Routine maintenance
 
+Pull requests and pushes limited to documentation or license files run maintenance, catalog,
+and documentation checks. The Terraform, OpenTofu, macOS, Action, and runner image jobs
+are skipped. An unpublished release listed in the changelog and manual CI runs get the full checks.
+
 Dependabot opens weekly pull requests for GitHub Actions and Docker base images and checks
 Terraform provider constraints monthly. Updates to the same Docker base image are grouped across
 the runner and Render fixture, with one open Docker version-update PR at a time. Docker-only

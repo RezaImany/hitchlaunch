@@ -25,8 +25,7 @@ GitHub Actions. Versions stay below 1.0 while live provider coverage expands.
 
 ### Maintenance
 
-- HitchLaunch now uses the GNU Affero General Public License, version 3 only. Copies previously
-  distributed under Apache-2.0 retain their original license permissions.
+- Documentation and license changes run maintenance, catalog, and documentation checks.
 - Render live testing runs two image digests on the same Free HTTPS service and checks teardown.
   The release workflow checks for a passing run on the exact commit it will tag.
 - Dependabot groups shared Docker base image updates. CI runs the affected image smoke tests
