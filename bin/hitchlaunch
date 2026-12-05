@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Reza Imany
+# SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck disable=SC2030,SC2031 # watch_field sets PROVIDERS_DIR in a subshell on purpose, to read another checkout's catalogue
 # hitchlaunch: provision free-tier infrastructure per provider, combine it into a hybrid
 # inventory, and deploy Compose apps to the hosts.

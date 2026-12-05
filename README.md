@@ -374,4 +374,4 @@ The Oracle capacity workflow and provider catalog draw on work by the authors of
 
 ## License
 
-HitchLaunch is released under the Apache License 2.0. Provider names and marks belong to their owners. [License](LICENSE) · [Notices](NOTICE) · [Stewardship](STEWARDSHIP.md)
+HitchLaunch is copyright © 2026 Reza Imany and licensed under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`). Provider names and marks belong to their owners. [License](LICENSE) · [Notices](NOTICE) · [Trademark policy](TRADEMARK.md) · [Stewardship](STEWARDSHIP.md)

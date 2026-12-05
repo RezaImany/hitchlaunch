@@ -6,6 +6,8 @@ Notable changes to HitchLaunch. Releases follow [Semantic Versioning](https://se
 
 ### Maintenance
 
+- HitchLaunch now uses the GNU Affero General Public License, version 3 only. Copies previously
+  distributed under Apache-2.0 retain their original license permissions.
 - The capacity-wait signal test waits for a retry pause before sending the signal.
 - The CI runner-image smoke test has a distinct status check name for branch protection.
 - CI can be run manually on the current commit after a repository visibility change.
@@ -293,7 +295,7 @@ release can change commands and the project layout.
 - `hybrid/` takes `state_dir` to read host state from a project.
 - Runner image with the code baked in, published to `ghcr.io/rezaimany/hitchlaunch` for
   amd64 and arm64 on every tag.
-- `examples/backend-app`, `docs/deploy-a-container.md`, `CONTRIBUTING.md`, Apache-2.0 license.
+- `examples/backend-app`, `docs/deploy-a-container.md`, and `CONTRIBUTING.md`.
 - CI: every suite on Terraform and the portable ones on OpenTofu, `fmt -check`, shellcheck,
   catalog drift check, and an image build.
 - `hitchlaunch test [folder...]` runs only the suites under the given folders.
