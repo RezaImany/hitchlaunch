@@ -17,11 +17,8 @@ env:
   TOFU_VERSION: 1.12.7
 
 jobs:
-  dependency-scope:
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+  scope:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -36,11 +33,18 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: scope
+      - name: Select checks from changed files
+        id: scope
         env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: python3 .github/scripts/ci-scope.py classify "$PR_BASE" "$PR_HEAD"
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DEPENDENCY_UPDATE: >-
+            ${{ github.event_name == 'pull_request' &&
+                github.event.pull_request.user.login == 'dependabot[bot]' &&
+                github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          python3 .github/scripts/ci-scope.py classify "$BASE_SHA" "$HEAD_SHA" \
+            --event "$GITHUB_EVENT_NAME" --dependency-update "$DEPENDENCY_UPDATE"
 
   maintenance:
     permissions:
@@ -50,8 +54,9 @@ jobs:
   # Give each engine a fixed name so a skipped job still reports its required check.
   terraform:
     name: test (terraform)
-    needs: dependency-scope
-    if: ${{ !cancelled() && needs.dependency-scope.outputs.profile != 'docker' }}
+    needs: scope
+    if: >-
+      !cancelled() && needs.scope.outputs.profile != 'docker' && needs.scope.outputs.profile != 'docs'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -76,7 +81,7 @@ jobs:
           echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/terraform-plugin-cache" >> "$GITHUB_ENV"
       - name: offline tests (mocked providers, fake ssh and docker)
         env:
-          PROVIDER_DIRS: ${{ needs.dependency-scope.outputs.provider-dirs }}
+          PROVIDER_DIRS: ${{ needs.scope.outputs.provider-dirs }}
         run: |
           selected="$FULL_SUITES"
           if [[ -n "$PROVIDER_DIRS" ]]; then
@@ -101,8 +106,9 @@ jobs:
 
   tofu:
     name: test (tofu)
-    needs: dependency-scope
-    if: ${{ !cancelled() && needs.dependency-scope.outputs.profile != 'docker' }}
+    needs: scope
+    if: >-
+      !cancelled() && needs.scope.outputs.profile != 'docker' && needs.scope.outputs.profile != 'docs'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -117,8 +123,8 @@ jobs:
     steps: *offline-test-steps
 
   lint:
-    needs: dependency-scope
-    if: ${{ !cancelled() && needs.dependency-scope.outputs.profile != 'docker' }}
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.profile != 'docker' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -130,8 +136,10 @@ jobs:
           tofu_version: ${{ env.TOFU_VERSION }}
           tofu_wrapper: false
       - name: fmt
+        if: needs.scope.outputs.profile != 'docs'
         run: bin/hitchlaunch fmt -check
       - name: shellcheck
+        if: needs.scope.outputs.profile != 'docs'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -153,14 +161,17 @@ jobs:
         run: |
           bin/hitchlaunch catalog
           git diff --exit-code || { echo "::error::run bin/hitchlaunch catalog and commit the result"; exit 1; }
+      - name: Check documentation links and version pins
+        if: needs.scope.outputs.profile == 'docs'
+        run: bash tests/cli.sh '^(docs_links_resolve|pinned_versions_in_docs_are_released)$'
 
   # Check compatibility with the system Bash on macOS.
   macos:
-    needs: dependency-scope
+    needs: scope
     if: >-
       !cancelled() && !github.event.repository.private &&
-      needs.dependency-scope.outputs.profile != 'docker' &&
-      needs.dependency-scope.outputs.profile != 'terraform'
+      needs.scope.outputs.profile != 'docker' && needs.scope.outputs.profile != 'docs' &&
+      needs.scope.outputs.profile != 'terraform'
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
@@ -176,10 +187,10 @@ jobs:
         run: /bin/bash tests/cli.sh
 
   action:
-    needs: dependency-scope
+    needs: scope
     if: >-
-      !cancelled() && needs.dependency-scope.outputs.profile != 'docker' &&
-      needs.dependency-scope.outputs.profile != 'terraform'
+      !cancelled() && needs.scope.outputs.profile != 'docker' &&
+      needs.scope.outputs.profile != 'docs' && needs.scope.outputs.profile != 'terraform'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -194,15 +205,16 @@ jobs:
 
   image:
     name: runner image smoke test
-    needs: dependency-scope
-    if: ${{ !cancelled() && needs.dependency-scope.outputs.profile != 'terraform' }}
+    needs: scope
+    if: >-
+      !cancelled() && needs.scope.outputs.profile != 'terraform' && needs.scope.outputs.profile != 'docs'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
     env:
-      BUILD_RUNNER: ${{ needs.dependency-scope.outputs.profile != 'docker' || needs.dependency-scope.outputs.runner == 'true' }}
-      BUILD_FIXTURE: ${{ needs.dependency-scope.outputs.fixture == 'true' }}
+      BUILD_RUNNER: ${{ needs.scope.outputs.profile != 'docker' || needs.scope.outputs.runner == 'true' }}
+      BUILD_FIXTURE: ${{ needs.scope.outputs.fixture == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4

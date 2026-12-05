@@ -6,8 +6,7 @@ Notable changes to HitchLaunch. Releases follow [Semantic Versioning](https://se
 
 ### Maintenance
 
-- HitchLaunch now uses the GNU Affero General Public License, version 3 only. Copies previously
-  distributed under Apache-2.0 retain their original license permissions.
+- Documentation and license changes run maintenance, catalog, and documentation checks.
 - The capacity-wait signal test waits for a retry pause before sending the signal.
 - The CI runner-image smoke test has a distinct status check name for branch protection.
 - CI can be run manually on the current commit after a repository visibility change.
