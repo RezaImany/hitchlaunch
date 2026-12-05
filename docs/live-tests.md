@@ -35,11 +35,11 @@ belongs in the provider README under **Live runs**.
   `hl-<run-id>-<attempt>-web`. It checks Render's deploy readiness and retries HTTPS until the
   endpoint serves `hitchlaunch-live-v1`. The second deployment uses the same project and verifies
   the original Render service ID, URL and new response body `hitchlaunch-live-v2`.
-- The cleanup step runs after success or failure, calls `hitchlaunch destroy render` and verifies
-  absence through the Render API. The summary records the commit, region, both image digests,
-  service ID, endpoint checks and cleanup result. The recovery artifacts contain workspace and run
-  identifiers only and are retained for 90 days. Credentials stay in the environment and the
-  disposable runner holds the local OpenTofu files.
+- The cleanup step runs after success or failure, calls `hitchlaunch destroy render` when the
+  test service exists, and verifies absence through the Render API. The summary records the
+  commit, region, both image digests, service ID, endpoint checks and cleanup result. The recovery
+  artifacts contain workspace and run identifiers and are retained for 90 days. Credentials stay
+  in the environment and the disposable runner holds the local OpenTofu files.
 
 ## Rehearse failure and recover
 

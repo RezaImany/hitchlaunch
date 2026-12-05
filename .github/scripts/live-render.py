@@ -134,23 +134,35 @@ def validate_service(service, intent):
     return service
 
 
-def resolve_service(intent, recorded_id=None):
+def project_services(intent):
     project = intent["project"]
     matches_in_workspace = [service for service in services(intent["owner"])
                             if service["name"].startswith(project + "-")]
     require(len(matches_in_workspace) <= 1, "Multiple services match the test project prefix")
+    return matches_in_workspace
+
+
+def resolve_service(intent, recorded_id=None):
+    matches_in_workspace = project_services(intent)
     if recorded_id is not None:
-        service = render(service_path(recorded_id), missing=True)
-        if service is None:
-            require(not matches_in_workspace, "A replacement service exists under the recorded prefix")
-            return None
         require(not matches_in_workspace or matches_in_workspace[0]["id"] == recorded_id,
                 "The workspace service ID differs from the recorded ID")
+        service = render(service_path(recorded_id), missing=True)
+        if service is None:
+            return None
         require(service["id"] == recorded_id, "Render returned a different service ID")
         return validate_service(service, intent)
     if matches_in_workspace:
         return validate_service(matches_in_workspace[0], intent)
     return None
+
+
+def service_absent(intent, recorded_id):
+    matches_in_workspace = project_services(intent)
+    require(not matches_in_workspace or matches_in_workspace[0]["id"] == recorded_id,
+            "The workspace service ID differs from the recorded ID")
+    service = render(service_path(recorded_id), missing=True)
+    return not matches_in_workspace and service is None
 
 
 def cli(project, *args, capture=False):
@@ -283,7 +295,7 @@ def clean(intent, recorded_id, project=None):
     if service:
         recorded_id = service["id"]
     destroy_error = None
-    if project is not None:
+    if project is not None and service:
         try:
             cli(project, "destroy", "render")
         except subprocess.CalledProcessError as error:
@@ -298,10 +310,12 @@ def clean(intent, recorded_id, project=None):
             if service:
                 recorded_id = service["id"]
                 render(service_path(recorded_id), method="DELETE", missing=True)
-        elif resolve_service(intent, recorded_id) is None:
+        elif service_absent(intent, recorded_id):
             break
         time.sleep(5)
-    require(resolve_service(intent, recorded_id) is None, f"Cleanup may have left {recorded_id or intent['project']}")
+    absent = (service_absent(intent, recorded_id) if recorded_id is not None
+              else resolve_service(intent) is None)
+    require(absent, f"Cleanup may have left {recorded_id or intent['project']}")
     no_registry_login(intent)
     summary(f"Render cleanup verified for `{intent['project']}`"
             + (f" (service `{recorded_id}` is absent)." if recorded_id else " (no service found)."))

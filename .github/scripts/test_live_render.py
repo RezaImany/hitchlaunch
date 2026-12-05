@@ -1,6 +1,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,9 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("live_render", Path(__file__).with_name("live-render.py"))
 live = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(live)
+changes_spec = importlib.util.spec_from_file_location("live_changes", Path(__file__).with_name("live-changes.py"))
+live_changes = importlib.util.module_from_spec(changes_spec)
+changes_spec.loader.exec_module(live_changes)
 COMMIT = "a" * 40
 REPO = "example/hitchlaunch"
 
@@ -27,8 +31,8 @@ class RecoveryTests(unittest.TestCase):
                     for key, value in {"HITCHLAUNCH_MANAGED": "hl-1000-2", "LIVE_RUN_COMMIT": COMMIT}.items()]
 
     def test_refuses_replacement_with_the_same_name(self):
-        with patch.object(live, "services", return_value=[self.service]), patch.object(live, "render", return_value=None):
-            with self.assertRaisesRegex(ValueError, "replacement service"):
+        with patch.object(live, "services", return_value=[self.service]):
+            with self.assertRaisesRegex(ValueError, "differs from the recorded ID"):
                 live.resolve_service(self.intent, "srv-deleted")
 
     def test_refuses_unrelated_service_with_missing_commit_marker(self):
@@ -59,6 +63,42 @@ class RecoveryTests(unittest.TestCase):
             live.clean(self.intent, "srv-test")
         deletes = [call for call in api.call_args_list if call.kwargs.get("method") == "DELETE"]
         self.assertEqual(len(deletes), 1)
+
+    def test_recovery_waits_for_the_list_to_drop_a_deleted_service(self):
+        with patch.object(live, "workspace", return_value="tea-test"), patch.object(
+                live, "no_registry_login"), patch.object(
+                live, "services", side_effect=[[self.service], [self.service], [], []]), patch.object(
+                live, "render", return_value=None) as api, patch.object(live.time, "sleep"), patch.object(
+                live, "summary") as report:
+            live.clean(self.intent, self.service["id"])
+        self.assertFalse(any(call.kwargs.get("method") == "DELETE" for call in api.call_args_list))
+        self.assertIn("is absent", report.call_args.args[0])
+
+
+class ChangeSelectionTests(unittest.TestCase):
+    def test_rename_away_from_render_selects_the_live_test(self):
+        with tempfile.TemporaryDirectory() as temp:
+            def git(*args):
+                return subprocess.check_output(["git", "-C", temp, *args], text=True).strip()
+
+            git("init", "-q")
+            git("config", "user.name", "HitchLaunch fixture")
+            git("config", "user.email", "fixture@example.com")
+            git("config", "diff.renames", "true")
+            source = Path(temp, "providers/render/stack/main.tf")
+            source.parent.mkdir(parents=True)
+            source.write_text('resource "terraform_data" "fixture" {}\n', encoding="utf-8")
+            git("add", ".")
+            git("commit", "-qm", "initial")
+            before = git("rev-parse", "HEAD")
+            git("mv", "providers/render/stack/main.tf", "unrelated.tf")
+            git("commit", "-qm", "move adapter")
+            previous_dir = Path.cwd()
+            os.chdir(temp)
+            try:
+                self.assertTrue(live_changes.needs_render(before, git("rev-parse", "HEAD")))
+            finally:
+                os.chdir(previous_dir)
 
 
 class ReleaseGateTests(unittest.TestCase):

@@ -24,7 +24,7 @@ def needs_render(before, after):
     ).returncode:
         # A first push or an unreachable base cannot establish a docs-only change.
         return True
-    paths = subprocess.check_output(["git", "diff", "--name-only", "-z", before, after]).decode()
+    paths = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", before, after]).decode()
     for path in paths.rstrip("\0").split("\0"):
         if path in CI_FILES or (path.startswith(RENDER_PATHS) and not path.endswith(".md")):
             return True
