@@ -4,9 +4,32 @@ Notable changes to HitchLaunch. Releases follow [Semantic Versioning](https://se
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-05
+
+HitchLaunch helps you compare hosting options and deploy Docker Compose apps into your own cloud
+accounts. The first release focuses on getting a small app online and deploying updates from
+GitHub Actions. Versions stay below 1.0 while live provider coverage expands.
+
+### Start here
+
+- Run `hitchlaunch fit` to compare your app's requirements with provider limits. The bundled
+  512 MB example works offline.
+- Run `hitchlaunch setup` to choose providers, configure optional routing and set fallback targets.
+  Review the infrastructure plan before deploying.
+- Generate a GitHub Actions workflow to build and deploy updates from your own repository.
+  Existing deployments can share encrypted OpenTofu state with CI.
+
+[Quick start](https://github.com/RezaImany/hitchlaunch#quick-start) ·
+[Provider catalog and live runs](https://github.com/RezaImany/hitchlaunch#provider-checklist) ·
+[Report an issue](https://github.com/RezaImany/hitchlaunch/issues/new/choose)
+
 ### Maintenance
 
 - Documentation and license changes run maintenance, catalog, and documentation checks.
+- Render live testing runs two image digests on the same Free HTTPS service and checks teardown.
+  The release workflow checks for a passing run on the exact commit it will tag.
+- Dependabot groups shared Docker base image updates. CI runs the affected image smoke tests
+  for Docker-only Dependabot PRs and the affected provider suites for provider version updates.
 - The capacity-wait signal test waits for a retry pause before sending the signal.
 - The CI runner-image smoke test has a distinct status check name for branch protection.
 - CI can be run manually on the current commit after a repository visibility change.
@@ -25,9 +48,7 @@ Notable changes to HitchLaunch. Releases follow [Semantic Versioning](https://se
   build attestation, and CI runs the suite under macOS's bash 3.2 on a public repository.
 - A provider's `provider.yaml` no longer has an `inspire:` list, and `sources:` cite URLs.
 
-The first release, planned as 0.1.0: deploy your project's container from its own repository.
-Versions stay below 1.0 until every part has run against real accounts; until then a minor
-release can change commands and the project layout.
+Before 1.0, a minor release can change commands and the project layout.
 
 ### Added
 
