@@ -24,17 +24,25 @@ Public repositories publish a GitHub provenance attestation for the runner. A pr
 ## Routine maintenance
 
 Dependabot opens weekly pull requests for GitHub Actions and Docker base images and checks
-Terraform provider constraints monthly. The maintenance workflow validates the changelog, lints
+Terraform provider constraints monthly. Updates to the same Docker base image are grouped across
+the runner and Render fixture, with one open Docker version-update PR at a time. Docker-only
+Dependabot PRs run maintenance checks and build the affected images locally. Provider version
+updates run the affected provider suites and validate changed Terraform modules that lack a suite.
+GitHub's seven required check names report results, with unrelated jobs marked as skipped.
+
+The maintenance workflow validates the changelog, lints
 workflow files, scans Git history with Gitleaks, and lists provider entries whose verification
 dates are at least 90 days old. The runner rescan uses the digest recorded in the latest release
 and reports results for both architectures. [Maintenance workflow](../.github/workflows/maintenance.yml) ·
 [Runner rescan](../.github/workflows/runner-rescan.yml)
 
-The security pilots report GitHub Dependency Review findings on pull requests, CodeQL findings on
-GitHub Actions workflow code, and Trivy findings on Terraform and OpenTofu. The initial repository
+The security pilots are scoped to the files they scan. Dependency Review runs on workflow and
+Terraform dependency changes, CodeQL scans workflow changes, and Trivy scans Terraform and
+OpenTofu changes. The initial repository
 dependency graph listed Actions pins. Review Docker and Terraform coverage in actual PR diffs and
 keep the targeted Dependabot checks while the pilot runs. The initial Terraform scan reported 17
 findings with fixture paths included in the scan. Review findings by path and rule ID before making
 either pilot blocking. Record the reason and review date for any exception. Have a maintainer review live and
 release workflow edits, including action pins and job token permissions.
-[Security pilots](../.github/workflows/security-pilots.yml)
+[Dependency Review](../.github/workflows/security-pilots.yml) · [CodeQL](../.github/workflows/workflow-analysis.yml) ·
+[IaC analysis](../.github/workflows/infrastructure-analysis.yml)
