@@ -72,7 +72,7 @@ jobs:
       id-token: write
       attestations: write
     outputs:
-      name: ${{ steps.meta.outputs.images }}
+      name: ${{ steps.runner.outputs.image }}
       digest: ${{ steps.build.outputs.digest }}
       tags: ${{ steps.meta.outputs.tags }}
     steps:
@@ -96,10 +96,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - id: runner
+        name: Set the runner image name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
-          images: ghcr.io/${{ github.repository_owner }}/hitchlaunch
+          images: ${{ steps.runner.outputs.image }}
           flavor: latest=false
           labels: |
             org.opencontainers.image.title=HitchLaunch
@@ -114,13 +117,13 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.images }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          tags: ${{ steps.runner.outputs.image }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: HITCHLAUNCH_VERSION=${{ needs.version.outputs.tag }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         if: ${{ !github.event.repository.private || vars.ENABLE_ARTIFACT_ATTESTATIONS == 'true' }}
         with:
-          subject-name: ${{ steps.meta.outputs.images }}
+          subject-name: ${{ steps.runner.outputs.image }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
