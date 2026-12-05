@@ -3,6 +3,7 @@ name: render
 display_name: "Render"
 category: containers
 status: ready
+verified: live
 layer: platform
 volumes: "no"                   # hitchlaunch makes no volumes on Render (deploy says so)
 arch: amd64

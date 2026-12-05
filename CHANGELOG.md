@@ -23,6 +23,11 @@ GitHub Actions. Versions stay below 1.0 while live provider coverage expands.
 [Provider catalog and live runs](https://github.com/RezaImany/hitchlaunch#provider-checklist) ·
 [Report an issue](https://github.com/RezaImany/hitchlaunch/issues/new/choose)
 
+### Render verification
+
+GitHub Actions deployed two image digests to one Free Render service, checked both responses on
+the same HTTPS URL, and verified teardown. [Live-run report](https://github.com/RezaImany/hitchlaunch/blob/main/providers/render/README.md#live-runs)
+
 ### Maintenance
 
 - Documentation and license changes run maintenance, catalog, and documentation checks.
