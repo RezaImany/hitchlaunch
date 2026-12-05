@@ -67,3 +67,10 @@ name that lacks it stops the deploy, and `destroy` leaves it alone.
 
 `stack/tests/plan.tftest.hcl` runs offline with `tofu test`; `tests/cli.sh render` covers apply,
 deploy, update, status, private logins, foreign services and failed deploys against a fake API.
+
+## Live runs
+
+The [live-test guide](../../docs/live-tests.md) describes the GitHub Actions lifecycle, the empty
+Hobby workspace it uses and recovery for interrupted attempts. The first real-account run is
+pending. This section will record the date, commit, region, image digests, HTTPS verification and
+cleanup once the run is complete.

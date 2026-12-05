@@ -4,7 +4,16 @@ Releases use stable [Semantic Versioning](https://semver.org/). During initial d
 
 1. Move the entries you want to ship from `## [Unreleased]` in [CHANGELOG.md](../CHANGELOG.md) to a heading such as `## [0.1.0] - 2026-12-02`. Leave one `## [Unreleased]` heading at the top. Describe user action under `### Upgrading` when needed.
 2. Open a release PR. CI validates the heading, date, version order and release notes alongside the normal checks.
-3. Merge to `main`. The [release workflow](../.github/workflows/release.yml) runs CI for that commit, publishes the AMD64 and ARM64 runner, pushes an annotated tag such as `v0.1.0`, and creates the GitHub release from the changelog entry.
+3. Merge to `main`. The [release workflow](../.github/workflows/release.yml) requires passing
+   results from the seven offline CI checks and the Render lifecycle for that commit. Approve the post-merge run in the `live`
+   environment. During the manual rollout, dispatch the `verify` lifecycle on that commit while
+   it is the tip of `main`, then rerun the failed release jobs. The release links the passing run.
+   [Live-test guide](live-tests.md)
+4. The release workflow builds the AMD64 and ARM64 runner, scans both platform digests and
+   generates CycloneDX SBOMs. On public repositories, it also verifies the build provenance for
+   the index digest and commit. The workflow then publishes the scanned digest under the version
+   tags, pushes an annotated Git tag and creates the GitHub release. Review scan findings and SBOMs
+   in the release run artifacts.
 
 Use an exact runner image tag for reproducible deploys. Each release also updates its minor image alias, such as `0.1`. Releases from 1.0 also update their major image alias. The runner image is published as `ghcr.io/<repository-owner>/hitchlaunch`.
 
@@ -14,4 +23,18 @@ Public repositories publish a GitHub provenance attestation for the runner. A pr
 
 ## Routine maintenance
 
-Dependabot opens weekly pull requests for GitHub Actions and Docker base images, and checks Terraform provider constraints monthly. Review the changes and CI results before merging. The [maintenance workflow](../.github/workflows/maintenance.yml) validates the changelog, lints GitHub Actions workflows, and scans Git history for secrets on CI runs and weekly.
+Dependabot opens weekly pull requests for GitHub Actions and Docker base images and checks
+Terraform provider constraints monthly. The maintenance workflow validates the changelog, lints
+workflow files, scans Git history with Gitleaks, and lists provider entries whose verification
+dates are at least 90 days old. The runner rescan uses the digest recorded in the latest release
+and reports results for both architectures. [Maintenance workflow](../.github/workflows/maintenance.yml) ·
+[Runner rescan](../.github/workflows/runner-rescan.yml)
+
+The security pilots report GitHub Dependency Review findings on pull requests, CodeQL findings on
+GitHub Actions workflow code, and Trivy findings on Terraform and OpenTofu. The initial repository
+dependency graph listed Actions pins. Review Docker and Terraform coverage in actual PR diffs and
+keep the targeted Dependabot checks while the pilot runs. The initial Terraform scan reported 17
+findings with fixture paths included in the scan. Review findings by path and rule ID before making
+either pilot blocking. Record the reason and review date for any exception. Have a maintainer review live and
+release workflow edits, including action pins and job token permissions.
+[Security pilots](../.github/workflows/security-pilots.yml)

@@ -1,0 +1,157 @@
+name: Render live lifecycle
+
+on:
+  workflow_call:
+    inputs:
+      scenario:
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  images:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      first: ${{ steps.ref.outputs.image }}@${{ steps.first.outputs.digest }}
+      second: ${{ steps.ref.outputs.image }}@${{ steps.second.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: ref
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-live-fixture" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        id: first
+        with:
+          context: tests/fixtures/live-render
+          platforms: linux/amd64
+          build-args: MARKER=hitchlaunch-live-v1
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            io.hitchlaunch.live.attempt=${{ github.run_id }}-${{ github.run_attempt }}
+          tags: ${{ steps.ref.outputs.image }}:run-${{ github.run_id }}-${{ github.run_attempt }}-v1
+          provenance: false
+          push: true
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        id: second
+        with:
+          context: tests/fixtures/live-render
+          platforms: linux/amd64
+          build-args: MARKER=hitchlaunch-live-v2
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            io.hitchlaunch.live.attempt=${{ github.run_id }}-${{ github.run_attempt }}
+          tags: ${{ steps.ref.outputs.image }}:run-${{ github.run_id }}-${{ github.run_attempt }}-v2
+          provenance: false
+          push: true
+
+  lifecycle:
+    name: Render lifecycle
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: render-live-account
+      queue: max
+    environment: live
+    permissions:
+      contents: read
+    env:
+      HITCHLAUNCH_TF: tofu
+      HITCHLAUNCH_AUTO_APPROVE: '1'
+      TF_IN_AUTOMATION: '1'
+      HITCHLAUNCH_DEPLOY_TIMEOUT: '420'
+      RENDER_OWNER_ID: ${{ vars.RENDER_OWNER_ID }}
+      RENDER_REGION: ${{ vars.RENDER_REGION }}
+      IMAGE_FIRST: ${{ needs.images.outputs.first }}
+      IMAGE_SECOND: ${{ needs.images.outputs.second }}
+      SCENARIO: ${{ inputs.scenario }}
+    steps:
+      - id: credentials
+        name: Check whether the Render credential is configured
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          if [[ -z "$RENDER_API_KEY" ]]; then
+            printf "Render live test skipped for \`%s\`. Configure the live environment credential.\n" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.credentials.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - if: steps.credentials.outputs.ready == 'true'
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+        with:
+          tofu_version: 1.12.7
+          tofu_wrapper: false
+      - name: Verify anonymous access to both fixture digests
+        if: steps.credentials.outputs.ready == 'true'
+        run: |
+          config=$(mktemp -d)
+          export DOCKER_CONFIG="$config"
+          docker buildx imagetools inspect "$IMAGE_FIRST"
+          docker buildx imagetools inspect "$IMAGE_SECOND"
+      - name: Check workspace access and review the free target and deployment previews
+        if: steps.credentials.outputs.ready == 'true'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: python3 .github/scripts/live-render.py prepare "$IMAGE_FIRST" "$IMAGE_SECOND"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: intent
+        if: steps.credentials.outputs.ready == 'true'
+        with:
+          name: hl-${{ github.run_id }}-${{ github.run_attempt }}-intent
+          path: ${{ runner.temp }}/live-render/intent.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Deploy the first fixture digest
+        id: first
+        if: steps.intent.outcome == 'success'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: python3 .github/scripts/live-render.py deploy first "$IMAGE_FIRST" "$SCENARIO"
+      - name: Save the Render service ID
+        if: always() && steps.intent.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: hl-${{ github.run_id }}-${{ github.run_attempt }}-service
+          path: ${{ runner.temp }}/live-render/service.json
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Wait for an interruption rehearsal
+        if: steps.first.outcome == 'success' && inputs.scenario == 'interrupt'
+        run: |
+          echo 'Cancel or force-cancel this run now and recover by run ID and attempt.'
+          sleep 180
+          exit 1
+      - name: Redeploy and verify the original endpoint
+        id: second
+        if: steps.first.outcome == 'success' && inputs.scenario == 'verify'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: python3 .github/scripts/live-render.py deploy second "$IMAGE_SECOND" "$SCENARIO"
+      - name: Destroy the service and verify absence in Render
+        id: cleanup
+        if: always() && steps.intent.outcome == 'success'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: python3 .github/scripts/live-render.py cleanup
+      - name: Publish passing Render evidence
+        if: inputs.scenario == 'verify' && steps.first.outcome == 'success' && steps.second.outcome == 'success' && steps.cleanup.outcome == 'success'
+        run: printf "Render verified both digests on one HTTPS endpoint and confirmed cleanup for \`%s\`.\n" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

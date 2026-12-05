@@ -1,0 +1,6 @@
+services:
+  web:
+    image: FIXTURE_IMAGE
+    ports: ["8080:8080"]
+    environment:
+      LIVE_RUN_COMMIT: FIXTURE_COMMIT

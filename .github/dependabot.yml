@@ -10,7 +10,9 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: docker
-    directory: /
+    directories:
+      - /
+      - /tests/fixtures/live-render
     schedule:
       interval: weekly
 

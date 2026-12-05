@@ -5,13 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  workflow_call:
 
 permissions: {}
 
 # A newer push to the same pull request replaces the run in progress
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -150,3 +149,35 @@ jobs:
           mkdir -p "$RUNNER_TEMP/demo" && touch "$RUNNER_TEMP/demo/compose.yaml"
           docker run --rm -v "$RUNNER_TEMP/demo:/project" hitchlaunch:ci init
           test -f "$RUNNER_TEMP/demo/.hitchlaunch/apps.tfvars"
+
+  live-changes:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      vars.LIVE_RENDER_POST_MERGE == 'true'
+    needs: [maintenance, test, lint, macos, action, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      render: ${{ steps.select.outputs.render }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: python3 .github/scripts/live-changes.py
+
+  render:
+    needs: live-changes
+    if: needs.live-changes.outputs.render == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/live-render.yml
+    with:
+      scenario: verify
