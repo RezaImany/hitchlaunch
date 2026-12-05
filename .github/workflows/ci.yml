@@ -269,3 +269,5 @@ jobs:
     uses: ./.github/workflows/live-render.yml
     with:
       scenario: verify
+    secrets:
+      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}

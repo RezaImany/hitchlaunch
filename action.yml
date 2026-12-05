@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Reza Imany
+# SPDX-License-Identifier: AGPL-3.0-only
 name: Run HitchLaunch
 description: Run HitchLaunch in a workflow, with the project's state store and the HITCHLAUNCH_BUNDLE secret
 branding:

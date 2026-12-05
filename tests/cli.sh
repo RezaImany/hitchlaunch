@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Reza Imany
+# SPDX-License-Identifier: AGPL-3.0-only
 # Offline tests for the project workflow of bin/hitchlaunch: init, project state, inventory
 # and deploy. A fake ssh runs the deploy script on this machine (with /opt/hitchlaunch/apps
 # moved into a temp folder) and a fake docker records what it is asked to do.

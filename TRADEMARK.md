@@ -1,7 +1,7 @@
 # Trademark
 
-"HitchLaunch" and its logo identify this project. Apache-2.0 grants no trademark rights
-(section 6), so this file says what is allowed.
+"HitchLaunch" and its logo identify this project. The policy below governs use of the
+name and logo. The [software license](LICENSE) governs the code.
 
 **Allowed, without asking:**
 

@@ -2,8 +2,8 @@
 
 What is promised, and what is not.
 
-- **Everything released under Apache-2.0 stays under Apache-2.0.** A version that was
-  released open is never taken back or relicensed.
+- **HitchLaunch uses AGPL-3.0-only.** Copies previously distributed under Apache-2.0
+  retain the permissions they received under that license.
 - **A feature may move from paid to free, never from free to paid.** If paid add-ons exist one
   day, they will be new things that live outside this repository. Nothing that works in the
   open-source CLI today will be removed to sell it back.
