@@ -1,7 +1,7 @@
 # HitchLaunch runner with OpenTofu and the CLI dependencies.
 #   docker run --rm -it -v "$PWD:/project" ghcr.io/rezaimany/hitchlaunch:0.1.0 <command>
 # Release images are built for amd64 and arm64 by .github/workflows/release.yml.
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 ARG TOFU_VERSION=1.12.7
 
