@@ -1,0 +1,34 @@
+name: infrastructure analysis
+
+on:
+  pull_request:
+    paths: ['**/*.tf', '**/*.tf.json', '**/*.tofu', '**/*.tfvars', '**/*.tftest.hcl', '.github/scripts/install-trivy.sh', '.github/workflows/infrastructure-analysis.yml']
+  schedule:
+    - cron: "23 8 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  infrastructure-analysis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Scan Terraform and OpenTofu configuration
+        run: |
+          bash .github/scripts/install-trivy.sh "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy/trivy" config --misconfig-scanners terraform \
+            --skip-check-update --skip-version-check --format json --output "$RUNNER_TEMP/iac.json" .
+          total=$(jq '[.Results[]?.Misconfigurations[]?] | length' "$RUNNER_TEMP/iac.json")
+          printf 'IaC pilot reported %s findings. See the scan artifact for files and rule IDs.\n' "$total" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: iac-scan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/iac.json
+          if-no-files-found: error
+          retention-days: 14

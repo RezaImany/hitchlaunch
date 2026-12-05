@@ -17,6 +17,31 @@ env:
   TOFU_VERSION: 1.12.7
 
 jobs:
+  dependency-scope:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      profile: ${{ steps.scope.outputs.profile }}
+      runner: ${{ steps.scope.outputs.runner }}
+      fixture: ${{ steps.scope.outputs.fixture }}
+      provider-dirs: ${{ steps.scope.outputs.provider-dirs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: scope
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/ci-scope.py classify "$PR_BASE" "$PR_HEAD"
+
   maintenance:
     permissions:
       contents: read
@@ -24,6 +49,8 @@ jobs:
 
   test:
     name: test (${{ matrix.tool }})
+    needs: dependency-scope
+    if: ${{ !cancelled() && needs.dependency-scope.outputs.profile != 'docker' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -58,10 +85,34 @@ jobs:
           mkdir -p "$RUNNER_TEMP/terraform-plugin-cache"
           echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/terraform-plugin-cache" >> "$GITHUB_ENV"
       - name: offline tests (mocked providers, fake ssh and docker)
-        # word splitting of the suite list is intended
-        run: bin/hitchlaunch test ${{ matrix.suites }}
+        env:
+          FULL_SUITES: ${{ matrix.suites }}
+          PROVIDER_DIRS: ${{ needs.dependency-scope.outputs.provider-dirs }}
+        run: |
+          selected="$FULL_SUITES"
+          if [[ -n "$PROVIDER_DIRS" ]]; then
+            selected=$(python3 .github/scripts/ci-scope.py suites "$HITCHLAUNCH_TF" "$PROVIDER_DIRS" "$FULL_SUITES")
+            if [[ "$HITCHLAUNCH_TF" == terraform ]]; then
+              read -r -a dirs <<< "$PROVIDER_DIRS"
+              for dir in "${dirs[@]}"; do
+                if [[ ! -d "$dir/tests" || -f "$dir/tests/.tofu-only" ]]; then
+                  export TF_DATA_DIR="$RUNNER_TEMP/terraform-dependency/$dir"
+                  terraform -chdir="$dir" init -input=false -backend=false
+                  terraform -chdir="$dir" validate
+                fi
+              done
+            fi
+            if [[ -z "$selected" ]]; then
+              echo 'The changed providers have no OpenTofu suites in the CI matrix.'
+              exit 0
+            fi
+          fi
+          read -r -a suites <<< "$selected"
+          bin/hitchlaunch test "${suites[@]}"
 
   lint:
+    needs: dependency-scope
+    if: ${{ !cancelled() && needs.dependency-scope.outputs.profile != 'docker' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -99,7 +150,11 @@ jobs:
 
   # Check compatibility with the system Bash on macOS.
   macos:
-    if: ${{ !github.event.repository.private }}
+    needs: dependency-scope
+    if: >-
+      !cancelled() && !github.event.repository.private &&
+      needs.dependency-scope.outputs.profile != 'docker' &&
+      needs.dependency-scope.outputs.profile != 'terraform'
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
@@ -115,6 +170,10 @@ jobs:
         run: /bin/bash tests/cli.sh
 
   action:
+    needs: dependency-scope
+    if: >-
+      !cancelled() && needs.dependency-scope.outputs.profile != 'docker' &&
+      needs.dependency-scope.outputs.profile != 'terraform'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -129,14 +188,20 @@ jobs:
 
   image:
     name: runner image smoke test
+    needs: dependency-scope
+    if: ${{ !cancelled() && needs.dependency-scope.outputs.profile != 'terraform' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      BUILD_RUNNER: ${{ needs.dependency-scope.outputs.profile != 'docker' || needs.dependency-scope.outputs.runner == 'true' }}
+      BUILD_FIXTURE: ${{ needs.dependency-scope.outputs.fixture == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: build the runner image (amd64, not pushed)
+        if: env.BUILD_RUNNER == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -144,11 +209,28 @@ jobs:
           load: true
           tags: hitchlaunch:ci
       - name: smoke test
+        if: env.BUILD_RUNNER == 'true'
         run: |
           docker run --rm hitchlaunch:ci help | grep -q 'hitchlaunch <command>'
           mkdir -p "$RUNNER_TEMP/demo" && touch "$RUNNER_TEMP/demo/compose.yaml"
           docker run --rm -v "$RUNNER_TEMP/demo:/project" hitchlaunch:ci init
           test -f "$RUNNER_TEMP/demo/.hitchlaunch/apps.tfvars"
+      - name: Build the Render test image locally
+        if: env.BUILD_FIXTURE == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: tests/fixtures/live-render
+          build-args: MARKER=hitchlaunch-live-v1
+          push: false
+          load: true
+          tags: hitchlaunch-live-fixture:ci
+      - name: Check the Render fixture response
+        if: env.BUILD_FIXTURE == 'true'
+        run: |
+          container=$(docker run --rm -d -e PORT=8090 -p 127.0.0.1::8090 hitchlaunch-live-fixture:ci)
+          trap 'docker stop "$container" >/dev/null 2>&1 || true' EXIT
+          address=$(docker port "$container" 8090/tcp)
+          [[ "$(curl --retry 5 --retry-all-errors --max-time 10 -fsS "http://$address/")" == hitchlaunch-live-v1 ]]
 
   live-changes:
     if: >-
