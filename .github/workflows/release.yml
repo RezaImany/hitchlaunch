@@ -41,15 +41,29 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-  ci:
+  rendered:
     needs: version
     if: needs.version.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
+      actions: read
       contents: read
-    uses: ./.github/workflows/ci.yml
+    outputs:
+      run-url: ${{ steps.evidence.outputs.run-url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: evidence
+        name: Require passing CI and live evidence for the release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/live-render.py release-gate
 
   image:
-    needs: [version, ci]
+    needs: [version, rendered]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -57,6 +71,10 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+    outputs:
+      name: ${{ steps.meta.outputs.images }}
+      digest: ${{ steps.build.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -96,7 +114,7 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: ${{ steps.meta.outputs.images }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: HITCHLAUNCH_VERSION=${{ needs.version.outputs.tag }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
@@ -106,8 +124,73 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
+  scan:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Scan both runner manifests and generate SBOMs
+        env:
+          RUNNER_IMAGE: ${{ needs.image.outputs.name }}@${{ needs.image.outputs.digest }}
+        run: bash .github/scripts/scan-runner.sh "$RUNNER_IMAGE"
+      - name: Verify provenance on the release digest and commit
+        if: ${{ !github.event.repository.private || vars.ENABLE_ARTIFACT_ATTESTATIONS == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_IMAGE: ${{ needs.image.outputs.name }}@${{ needs.image.outputs.digest }}
+        run: |
+          gh attestation verify "oci://$RUNNER_IMAGE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: runner-scan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-scan/
+          if-no-files-found: ignore
+          retention-days: 90
+
+  promote:
+    needs: [image, scan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the verified digest under the runner version tags
+        env:
+          IMAGE: ${{ needs.image.outputs.name }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          TAGS: ${{ needs.image.outputs.tags }}
+        run: |
+          mapfile -t tags <<< "$TAGS"
+          args=()
+          for tag in "${tags[@]}"; do args+=(--tag "$tag"); done
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+          for tag in "${tags[@]}"; do
+            [[ "$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "$tag" | jq -r .)" == "$DIGEST" ]]
+          done
+
   publish:
-    needs: [version, image]
+    needs: [version, rendered, image, promote]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -120,9 +203,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
+          LIVE_URL: ${{ needs.rendered.outputs.run-url }}
+          RUNNER_IMAGE: ${{ needs.image.outputs.name }}@${{ needs.image.outputs.digest }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
           [[ "$(python3 .github/scripts/release.py --prepare "$notes")" == "$TAG" ]]
+          printf "\n[Passing Render lifecycle](%s)\n\nRunner image \`%s\`\n" "$LIVE_URL" "$RUNNER_IMAGE" >> "$notes"
           if git show-ref --verify --quiet "refs/tags/$TAG"; then
             [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]]
           else

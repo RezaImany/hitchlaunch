@@ -20,6 +20,8 @@ jobs:
           fetch-depth: 0
       - name: Validate the changelog
         run: python3 .github/scripts/release.py
+      - name: Test live recovery and release evidence guards
+        run: python3 -B .github/scripts/test_live_render.py
       - name: Lint GitHub Actions workflows
         env:
           GH_TOKEN: ${{ github.token }}
@@ -29,7 +31,8 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint_1.7.12_linux_amd64.tar.gz" | sha256sum --check
           tar -xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint
           cd "$GITHUB_WORKSPACE"
-          "$RUNNER_TEMP/actionlint" -shellcheck=''
+          # Actionlint 1.7.12 predates GitHub's queue setting. Drop the exception when it supports it.
+          "$RUNNER_TEMP/actionlint" -shellcheck='' -ignore 'unexpected key "queue" for "concurrency" section'
       - name: Scan Git history for secrets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,3 +44,47 @@ jobs:
           tar -xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
           cd "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner --log-opts="${PR_BASE:+$PR_BASE..}HEAD"
+
+  catalog-review:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/catalog-review.py
+
+  fixture-retention:
+    if: github.event_name == 'schedule' && vars.LIVE_RENDER_POST_MERGE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Remove expired versions of the public test fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_TYPE: ${{ github.event.repository.owner.type }}
+        run: |
+          case "$OWNER_TYPE" in
+            Organization) owner="orgs/$GITHUB_REPOSITORY_OWNER" ;;
+            User) owner="users/$GITHUB_REPOSITORY_OWNER" ;;
+            *) exit 1 ;;
+          esac
+          repo=${GITHUB_REPOSITORY#*/}
+          endpoint="$owner/packages/container/${repo,,}-live-fixture/versions"
+          versions=$(gh api --paginate --slurp "$endpoint?per_page=100")
+          expired=$(jq -r --arg cutoff "$(date -u -d '30 days ago' '+%Y-%m-%dT%H:%M:%SZ')" '
+            .[][] | select(.updated_at < $cutoff)
+            | select(.metadata.container.tags | length > 0 and all(.[]; test("^run-[0-9]+-[0-9]+-v[12]$")))
+            | .id
+          ' <<< "$versions")
+          count=0
+          while IFS= read -r id; do
+            [[ -n "$id" ]] || continue
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh api --method DELETE "$endpoint/$id"
+            count=$((count + 1))
+          done <<< "$expired"
+          printf 'Removed %s expired fixture versions.\n' "$count" >> "$GITHUB_STEP_SUMMARY"

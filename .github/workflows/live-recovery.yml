@@ -1,0 +1,64 @@
+name: Render recovery and audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: GitHub run ID that created the service
+        required: true
+        type: string
+      attempt:
+        description: Original run attempt number
+        required: true
+        type: string
+  schedule:
+    - cron: "37 7 * * *"
+
+permissions: {}
+
+jobs:
+  recovery:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: live
+    concurrency:
+      group: render-live-account
+      queue: max
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the original run and delete only its service
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_OWNER_ID: ${{ vars.RENDER_OWNER_ID }}
+          ORIGINAL_RUN: ${{ inputs.run_id }}
+          ORIGINAL_ATTEMPT: ${{ inputs.attempt }}
+        run: python3 .github/scripts/live-render.py recover "$ORIGINAL_RUN" "$ORIGINAL_ATTEMPT"
+
+  audit:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && vars.LIVE_RENDER_AUDIT == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: live-audit
+    concurrency:
+      group: render-live-account
+      queue: max
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Report residual services in the dedicated workspace
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_OWNER_ID: ${{ vars.RENDER_OWNER_ID }}
+        run: python3 .github/scripts/live-render.py audit

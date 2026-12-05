@@ -1,0 +1,69 @@
+name: security pilots
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/**', 'action.yml']
+  schedule:
+    - cron: "23 8 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  dependency-review:
+    if: github.event_name == 'pull_request' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5
+        with:
+          warn-only: true
+
+  workflow-analysis:
+    if: >-
+      !github.event.repository.private &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          languages: actions
+          build-mode: none
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          category: "/language:actions"
+
+  infrastructure-analysis:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Scan Terraform and OpenTofu configuration
+        run: |
+          bash .github/scripts/install-trivy.sh "$RUNNER_TEMP/trivy"
+          "$RUNNER_TEMP/trivy/trivy" config --misconfig-scanners terraform \
+            --skip-check-update --skip-version-check --format json --output "$RUNNER_TEMP/iac.json" .
+          total=$(jq '[.Results[]?.Misconfigurations[]?] | length' "$RUNNER_TEMP/iac.json")
+          printf 'IaC pilot reported %s findings. See the scan artifact for files and rule IDs.\n' "$total" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: iac-scan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/iac.json
+          if-no-files-found: error
+          retention-days: 14
