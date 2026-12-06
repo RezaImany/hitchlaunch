@@ -118,7 +118,7 @@ jobs:
       # The engines support different Terraform test mocks.
       FULL_SUITES: >-
         catalog deploy hybrid shared tests providers/aws providers/backblaze-b2 providers/cloudflare providers/gcp
-        providers/northflank providers/oci/modules/network
+        providers/hetzner providers/northflank providers/oci/modules/network
         providers/cockroachdb providers/mongodb-atlas providers/tidb-cloud providers/yugabyte
     steps: *offline-test-steps
 

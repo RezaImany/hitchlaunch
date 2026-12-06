@@ -89,6 +89,20 @@ a store (`hitchlaunch state init`).
 as proof that the data is safe, in place of a copy from `hitchlaunch volume pull`. `up --move`
 takes a backup just before it stops the old app, when the old host has one set up.
 
+## Moving from a container platform to a VM
+
+Export a consistent snapshot with the source platform's tools. For a Northflank volume,
+export the app's backup or pause writes before exporting it. If the destination app is
+configured with the same restic repository, use `hitchlaunch up --move --restore`.
+For volume archives, lay them out as `<directory>/<app>/<docker-volume-name>.tar.gz`
+and run `hitchlaunch up --volume-backups <directory>`. Supply an archive for every
+destination Docker volume. Archive paths inside each file are relative to the volume root.
+HitchLaunch restores the data and checks the destination before switching the route.
+
+An app with its own backup uploader can also use a separate R2 or B2 bucket directly.
+Assign the bucket to the app with `bucket = "<provider>-<name>"` in `apps.tfvars`.
+Deploy passes the bucket endpoint and scoped S3 credentials to that app's environment.
+
 ## SQLite
 
 Copying a live SQLite file, or its write-ahead log, can give a backup that does not open. Make

@@ -26,7 +26,7 @@ locals {
   no_app        = sort([for h, r in var.routes : h if contains(keys(local.platforms), local.route_host[h]) && r.app == null])
   no_tunnel     = sort([for h, r in var.routes : "${h} (${local.route_host[h]})" if !try(local.platforms[local.route_host[h]].tunnel, true)])
 
-  route_host = { for h, r in var.routes : h => try(coalesce(r.host, var.default_host), "no host") }
+  route_host = { for h, r in var.routes : h => try(coalesce(r.host == var.rollback_from ? var.default_host : r.host, var.default_host), "no host") }
 
   routes = {
     for h, r in var.routes : h => {
@@ -72,6 +72,7 @@ module "tunnel" {
   zone_id                = data.cloudflare_zone.this.id
   name_prefix            = var.name_prefix
   routes                 = local.routes
+  retained_tunnel_hosts  = var.retained_tunnel_hosts
   service_token_duration = var.service_token_duration
 
   depends_on = [terraform_data.checks]

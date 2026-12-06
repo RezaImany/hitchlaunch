@@ -1,5 +1,5 @@
 locals {
-  hosts     = toset([for r in var.routes : r.host])
+  hosts     = setunion([for r in var.routes : r.host], var.retained_tunnel_hosts)
   protected = { for hostname, r in var.routes : hostname => r if r.access != null }
 
   # A protected route lets people in with an email login, machine clients in with a

@@ -44,6 +44,19 @@ cd /path/to/your-app
 hitchlaunch version
 ```
 
+### Upgrade a Freelunch project
+
+Stop active Freelunch waits and switch off its deploy workflow before upgrading. Run
+`hitchlaunch migrate-from-freelunch --dry-run` from the app repository, then run it again
+without `--dry-run`. It moves the project to `.hitchlaunch` and converts the environment
+keys. Keep the existing state bucket and keychain entries. OpenTofu reads states encrypted
+with the old key-provider name. Future state writes use the HitchLaunch name.
+
+On each VM with `/opt/freelunch/apps`, run `hitchlaunch migrate-from-freelunch --host <host>`
+during a maintenance window. This stops the old Compose apps and moves their directory.
+Run `hitchlaunch deploy <host>` to restart them. Generate the latest workflows and set the
+HitchLaunch secrets, including a new `HITCHLAUNCH_BUNDLE` if you use bundle mode.
+
 Your app needs a Compose file that names an image to run. On a VM, HitchLaunch deploys Compose over SSH; on a container platform it translates the supported settings into services through that provider's API. Check the target's provider guide for Compose limitations. An OCI Arm VM needs an Arm image; a fallback to an x86 platform needs an x86 build too.
 
 If the app needs a Dockerfile, start with:

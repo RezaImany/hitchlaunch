@@ -57,6 +57,10 @@ Before 1.0, a minor release can change commands and the project layout.
 
 ### Added
 
+- **Recoverable moves.** `up` stages the destination, restores data and verifies the new route before retiring the source tunnel. Moves from container platforms can import exported volume archives or a restic snapshot.
+- **Freelunch migration.** `migrate-from-freelunch` converts project settings and can move a VM's application directory. OpenTofu reads state written with the Freelunch encryption provider name.
+- **Hetzner fallback.** A billable VM can take over when free targets are exhausted and the configured estimate fits the spending cap.
+
 - **API tokens stay off the command line.** The Northflank, Cloud Run, Scaleway, Render and Cloudflare calls pass their token to `curl` through a pipe (`-K`), so `ps` no longer shows it; the Codeberg pipeline takes its `run` input through the environment.
 - **Small commands that save a search.** `hitchlaunch next` says the one command to run now and why; `fit` says where the app
   can run for free; `down` removes everything the project made behind one confirmation and looks for what is left;

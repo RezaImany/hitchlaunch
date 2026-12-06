@@ -241,3 +241,49 @@ run "workers_and_pages_plan" {
     error_message = "The stack should plan a Worker and a Pages project through the edge module."
   }
 }
+
+# Reuse the state from apply_exposes_a_token_per_host. A targeted tunnel apply may
+# update output values, but should leave the old connector and token available.
+run "stage_destination_tunnel" {
+  command = apply
+
+  variables {
+    retained_tunnel_hosts = ["oci-main"]
+    routes = {
+      "api.example.com" = { host = "northflank-main", app = "api", port = 8080 }
+    }
+  }
+
+  plan_options {
+    target = [
+      module.tunnel.cloudflare_zero_trust_tunnel_cloudflared.host["northflank-main"],
+      module.tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.host["northflank-main"],
+      module.tunnel.data.cloudflare_zero_trust_tunnel_cloudflared_token.host["northflank-main"],
+    ]
+  }
+
+  assert {
+    condition     = toset(keys(output.tunnels)) == toset(["northflank-main", "oci-main"]) && nonsensitive(output.tunnel_tokens["northflank-main"]) == "mock-tunnel-token"
+    error_message = "The new connector must get a token while the active source tunnel remains in state."
+  }
+}
+
+run "switch_dns_before_retiring_the_source" {
+  command = apply
+
+  variables {
+    retained_tunnel_hosts = ["oci-main"]
+    routes = {
+      "api.example.com" = { host = "northflank-main", app = "api", port = 8080 }
+    }
+  }
+
+  plan_options {
+    target = [module.tunnel.cloudflare_dns_record.route]
+  }
+
+  assert {
+    condition     = output.routes["api.example.com"].host == "northflank-main" && contains(keys(output.tunnels), "oci-main")
+    error_message = "The old connector must remain available during the DNS switch."
+  }
+}

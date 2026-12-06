@@ -54,10 +54,22 @@ variable "routes" {
   }
 }
 
+variable "rollback_from" {
+  description = "Switch routes assigned to this host back to default_host during rollback."
+  type        = string
+  default     = null
+}
+
 variable "default_host" {
   description = "Host of the routes that name none: <provider>-<instance>. bin/hitchlaunch sets it to the first deployed target of the project."
   type        = string
   default     = null
+}
+
+variable "retained_tunnel_hosts" {
+  description = "Previous connectors kept while HitchLaunch switches DNS during a move."
+  type        = set(string)
+  default     = []
 }
 
 variable "service_token_duration" {

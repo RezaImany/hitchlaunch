@@ -77,7 +77,7 @@ Project:
                           name its other stacks have, or the folder's name. --image-workflow
                           adds a GitHub Actions workflow that builds the image for the hosts
                           and pushes it to ghcr.io, or to --registry (docker-hub, codeberg)
-  up [--dry-run] [--move] [--restore]
+  up [--dry-run] [--move] [--restore | --volume-backups <dir>]
                           Deploy wherever there is room: take the first target (targets in
                           apps.tfvars, or every configured host and platform stack) that runs
                           the project or can make it, skipping one that is out of capacity or
@@ -88,7 +88,12 @@ Project:
                           --move lets a target above it take the app, with its volumes copied
                           (between VMs; a backup stays in .hitchlaunch/backups, and an app with a
                           backup is backed up first). --restore puts the latest backup into the
-                          empty volumes of an app on a new host before the address moves there
+                          empty volumes of an app on a new host before the address moves there.
+                          --volume-backups <dir> imports <app>/<volume>.tar.gz exports into a VM
+                          and implies --move. Use it for backups exported from a container platform
+  migrate-from-freelunch [--dry-run] [--host <host>]
+                          Upgrade a local .freelunch project, or move its directory on a
+                          trusted VM. The existing state bucket and keychain items are reused.
   volume pull <app> [--host h] [--out dir]
   volume push <app> <dir> [--host h]
                           Copy an app's Docker volumes (Compose named volumes) from its host
@@ -119,9 +124,10 @@ Project:
                           Install and pin nothing: print the changelog between the pinned version and
                           that one, "Upgrading" parts first; --plan also plans every deployed stack
                           with the new version and says whether it changes, replaces or destroys
-  trust <host> [--instance <ocid>]
+  trust <host> [--instance <ocid> | --fingerprint SHA256:...]
                           Pin a host's SSH keys in known_hosts from its serial console, so the
-                          first deploy talks to the right machine (OCI hosts)
+                          first deploy talks to the right machine (OCI hosts). A fingerprint
+                          from a trusted console also works when the boot log is gone
   domain suggest <name...>
                           Whether the name you typed is registered, then free names like it
                           (myapp.dpdns.org, myapp.pp.ua, myapp.eu.org, ...) and whether they are
@@ -147,7 +153,8 @@ CI:
                           prints when nobody can answer)
                           --state=<git|oci|r2|b2|gitlab> creates the state store if there is none,
                           --jobs=provision,ci,cd picks workflows, --first-run starts doctor in
-                          Actions (once the workflows are pushed)
+                          Actions (once the workflows are pushed). --wait-window=<seconds> sets
+                          the retry window per GitHub Actions run, up to 900 seconds
   ci oidc aws|gcp|azure [--run|--print] [--policy-arn <arn> | --role <role>]
                           Sign in to AWS, Google Cloud or Azure from Actions without a stored key:
                           an identity only this repository's main branch and pull requests can use. Asks whether to run the cloud's commands or print
@@ -679,6 +686,7 @@ project_args() { # project_args <provider>
       [[ "$shared" == "[]" ]] || echo "-var=shared_hosts=$shared"
     fi
   fi
+  if [[ "$1" == cloudflare && -n "${ROLLBACK_FROM:-}" ]]; then echo "-var=rollback_from=$ROLLBACK_FROM"; fi
 }
 
 # shared_hosts: the hosts of apps.tfvars that say shared = true, one a line
@@ -823,17 +831,18 @@ tool_name() { # tool_name: tofu or terraform, whichever TF is
 }
 
 # state_encryption [fallback]: TF_ENCRYPTION for HITCHLAUNCH_STATE_PASSPHRASE: AES-GCM with a
-# key made from the passphrase (PBKDF2). With fallback it also reads a copy that isn't
-# encrypted yet, to encrypt it.
+# key made from the passphrase (PBKDF2). The old provider name is stored in encrypted
+# Freelunch state. HitchLaunch still reads it and uses the current name when writing.
 state_encryption() {
   local pass
   pass="$(printf '%s' "$HITCHLAUNCH_STATE_PASSPHRASE" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\${/$${/g' -e 's/%{/%%{/g')"
   printf 'key_provider "pbkdf2" "hitchlaunch" {\n  passphrase = "%s"\n}\nmethod "aes_gcm" "hitchlaunch" {\n  keys = key_provider.pbkdf2.hitchlaunch\n}\n' "$pass"
+  printf 'key_provider "pbkdf2" "freelunch" {\n  passphrase = "%s"\n}\nmethod "aes_gcm" "freelunch" {\n  keys = key_provider.pbkdf2.freelunch\n}\n' "$pass"
+  printf 'method "unencrypted" "plain" {}\nstate {\n  method = method.aes_gcm.hitchlaunch\n  fallback {\n    method = method.aes_gcm.freelunch\n'
   if [[ "${1:-}" == "fallback" ]]; then
-    printf 'method "unencrypted" "plain" {}\nstate {\n  method = method.aes_gcm.hitchlaunch\n  fallback {\n    method = method.unencrypted.plain\n  }\n}\n'
-  else
-    printf 'state {\n  method = method.aes_gcm.hitchlaunch\n}\n'
+    printf '    fallback {\n      method = method.unencrypted.plain\n    }\n'
   fi
+  printf '  }\n}\n'
 }
 
 # state_setup [fallback]: get the state runs ready (STATE_ENV), or stop and say what is missing
@@ -949,8 +958,8 @@ state_error() {
   strip_colors <<< "$1" | awk '/Error/ { on = 1 } on' >&2
   if grep -q 'unencrypted payload' <<< "$1"; then
     log "the store's copy isn't encrypted yet: hitchlaunch state push <stack> --force encrypts it"
-  elif grep -q 'decryption failed' <<< "$1"; then
-    log "the store's copy doesn't open with HITCHLAUNCH_STATE_PASSPHRASE, so another passphrase encrypted it: the .env here or in the bundle is out of date"
+  elif grep -qiE 'decryption failed|decryption for state failed|key provider' <<< "$1"; then
+    log "the store's copy doesn't open. Check HITCHLAUNCH_STATE_PASSPHRASE in .env or the CI bundle and confirm that the state uses the Freelunch or HitchLaunch encryption provider name"
   fi
 }
 
@@ -1413,7 +1422,7 @@ lost_launch_error() {
 
 # Check for and import a VM before retrying a launch that lost its response.
 check_lost_launch() {
-  local rows addr name comp listed ocid adopted="" absent="" tfvars cmd
+  local rows addr name comp listed candidates ocid adopted="" absent="" tfvars cmd
   LOST_WHY="" LOST_NOTE=""
   if ! command -v oci >/dev/null; then
     LOST_NOTE="The VM may exist now. With the OCI CLI hitchlaunch would have looked for it and gone on; without it, look in the console, then run hitchlaunch apply $p again"
@@ -1443,7 +1452,17 @@ check_lost_launch() {
       LOST_NOTE="The OCI CLI couldn't list the instances ($(oci_error "$listed")), so hitchlaunch can't tell whether $name exists. Look in the console, then run hitchlaunch apply $p again"
       return 1
     }
-    ocid="$(jq -r '[.data[]? | select(."lifecycle-state" != "TERMINATED" and ."lifecycle-state" != "TERMINATING")] | .[0].id // empty' <<< "$listed" 2>/dev/null || true)"
+    # The OCI CLI can omit its JSON response when there are no matching instances.
+    [[ -n "$listed" ]] || listed='{"data":[]}'
+    if ! candidates="$(jq -ce '.data | select(type == "array") | [.[] | select(."lifecycle-state" != "TERMINATED" and ."lifecycle-state" != "TERMINATING") | .id]' <<< "$listed" 2>/dev/null)"; then
+      LOST_NOTE="OCI returned no usable instance listing. Check the console for $name before trying again"
+      return 1
+    fi
+    if [[ "$(jq length <<< "$candidates")" -gt 1 ]]; then
+      LOST_NOTE="More than one OCI instance is named $name. Check their OCIDs in the console before importing or trying again"
+      return 1
+    fi
+    ocid="$(jq -r '.[0] // empty' <<< "$candidates")"
     if [[ -z "$ocid" ]]; then absent="${absent:+$absent, }$name"; continue; fi
     if ! tf_for "$p" "$dir" import -input=false ${args[@]+"${args[@]}"} ${offset[@]+"${offset[@]}"} "$addr" "$ocid" > "$TMP/import.out" 2>&1; then
       cat "$TMP/import.out" >&2
@@ -2533,8 +2552,14 @@ status_apps() {
       continue
     fi
     # shellcheck disable=SC2016 # expanded by the remote shell
-    if ! out="$(remote_status_script "$host" | "$SSH" "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null)"; then
-      echo "  can't reach $user@$address over SSH"
+    if out="$(remote_status_script "$host" | ssh_run "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null)"; then
+      :
+    else
+      if [[ $? -eq 124 ]]; then
+        echo "  can't reach $user@$address over SSH: the local SSH agent timed out (set HITCHLAUNCH_SSH_KEY)"
+      else
+        echo "  can't reach $user@$address over SSH"
+      fi
       continue
     fi
     seen="" backup_lines=""
@@ -3249,6 +3274,7 @@ deploy_plan() { # deploy_plan <apps file> <cloudflare state or "">
   if database_records "$apps_file" "$TMP/databases.tfvars.json"; then args+=(-var-file="$TMP/databases.tfvars.json"); fi
   default="$(default_host)"
   if [[ -n "$default" ]]; then args+=(-var "default_host=$default"); fi
+  if [[ -n "${ROLLBACK_FROM:-}" ]]; then args+=(-var "rollback_from=$ROLLBACK_FROM"); fi
   check_checkout_tfvars "$ROOT/deploy"
   TF_DATA_DIR="$TMP/.terraform" tf_in "$ROOT/deploy" init -input=false >/dev/null || return 1
   TF_DATA_DIR="$TMP/.terraform" tf_in "$ROOT/deploy" apply -input=false -auto-approve "${args[@]}" >/dev/null || return 1
@@ -3449,7 +3475,7 @@ shared_room_check() {
   fi
   ssh_options yes
   # shellcheck disable=SC2016 # expanded by the remote shell
-  out="$(shared_room_script | "$SSH" "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null)" || {
+  out="$(shared_room_script | ssh_run "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null)" || {
     [[ "$dry" == 1 || "$shared" != true ]] && return 0
     die "deploy: $host is shared with other projects, and what they reserve can't be read over SSH, so there is no telling whether this one fits"
   }
@@ -3554,7 +3580,7 @@ shared_leave() {
   fi
   ssh_options yes
   # shellcheck disable=SC2016 # expanded by the remote shell
-  shared_leave_script "$project" "${folders[@]}" | "$SSH" "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' \
+  shared_leave_script "$project" "${folders[@]}" | ssh_run "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' \
     || die "destroy: removing $project from $host did not finish (see above)"
   log "destroy: $project is off $host; nothing of the other projects was touched"
 }
@@ -3616,7 +3642,7 @@ cmd_host() {
     user="$(jq -r --arg h "$host" '.[$h].user // "ubuntu"' "$TMP/targets.json")"
     ssh-keygen -F "$address" -f "$(state_root)/known_hosts" >/dev/null 2>&1 || die "host: the host key of $host isn't pinned yet: hitchlaunch trust $host"
     # shellcheck disable=SC2016 # expanded by the remote shell
-    out="$(host_report_script | "$SSH" "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null)" || die "host: can't ask $host over SSH"
+    out="$(host_report_script | ssh_run "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null)" || die "host: can't ask $host over SSH"
     total="$(sed -n 's/^#mem|//p' <<< "$out" | head -n1)"; disk="$(sed -n 's/^#disk|//p' <<< "$out" | head -n1)"
     local cpu="" row
     row="$(oci_find_instances 2>/dev/null | awk -F'\t' -v a="$address" '$3 == a { print; exit }' || true)"
@@ -4888,6 +4914,10 @@ set -euo pipefail
 apps=/opt/hitchlaunch/apps
 ns=$(shq "$HOST_NS")
 locks=/opt/hitchlaunch/locks
+if [ -d /opt/freelunch/apps ] && [ ! /opt/freelunch -ef /opt/hitchlaunch ]; then
+  echo "!! This host has Freelunch apps or data. Run hitchlaunch migrate-from-freelunch --host <host> before deploying." >&2
+  exit 1
+fi
 timeout=${HITCHLAUNCH_DEPLOY_TIMEOUT:-180}
 lock_wait=${HITCHLAUNCH_LOCK_WAIT:-900}
 # Two deploys to one host queue: the second waits here, for up to lock_wait seconds (15 minutes).
@@ -4951,6 +4981,10 @@ up() {
   echo "--> $1"
   cd "$apps/$ns$1"
   docker compose pull --quiet
+  if [ "${5:-0}" = 1 ]; then
+    docker compose create
+    return
+  fi
   if [ -n "${3:-}" ]; then
     svc="$(hook_service "$1" "${2:-}")"
     echo "    pre_deploy in $svc: $3"
@@ -5022,7 +5056,11 @@ EOF
       fi
       echo "HITCHLAUNCH_EOF"
     fi
-    echo "up $name $(shq "$service") $(shq "$pre_deploy") $(shq "$post_deploy")"
+    if grep -qxF "$name" <<< "${UP_STAGE_APPS:-}"; then
+      echo "up $name $(shq "$service") $(shq "$pre_deploy") $(shq "$post_deploy") 1"
+    else
+      echo "up $name $(shq "$service") $(shq "$pre_deploy") $(shq "$post_deploy")"
+    fi
   done < <(jq -r --arg h "$host" '.[$h].apps | to_entries[] | [.key, .value.compose, (.value.env_file // ""), (.value.bucket // ""), (.value.database // ""), (.value.service // ""), (.value.pre_deploy // ""), (.value.post_deploy // "")] | join("\u001f")' "$targets")
 
   if [[ "$(jq -r --arg h "$host" '.[$h].tunnel' "$targets")" == "true" ]]; then
@@ -5051,14 +5089,44 @@ EOF
 ssh_options() {
   SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15
     -o "StrictHostKeyChecking=$1" -o "UserKnownHostsFile=$(state_root)/known_hosts")
-  if [[ -n "${HITCHLAUNCH_SSH_KEY:-}" ]]; then SSH_OPTS+=(-i "${HITCHLAUNCH_SSH_KEY/#\~/$HOME}" -o IdentitiesOnly=yes); fi
+  if [[ -n "${HITCHLAUNCH_SSH_KEY:-}" ]]; then
+    SSH_OPTS+=(-i "${HITCHLAUNCH_SSH_KEY/#\~/$HOME}" -o IdentitiesOnly=yes -o IdentityAgent=none)
+  fi
+}
+
+# ConnectTimeout only covers connection and key exchange. Check that the local agent
+# answers before giving it a session, without limiting long-running remote commands.
+ssh_run() {
+  local agent_pid watchdog rc=0 limit="${HITCHLAUNCH_SSH_AGENT_TIMEOUT:-5}"
+  if [[ -n "${SSH_AUTH_SOCK:-}" && -z "${HITCHLAUNCH_SSH_KEY:-}" ]] && command -v ssh-add >/dev/null; then
+    [[ "$limit" =~ ^[1-9][0-9]*$ ]] || die "HITCHLAUNCH_SSH_AGENT_TIMEOUT must be a positive number of seconds"
+    ssh-add -l </dev/null >/dev/null 2>&1 & agent_pid=$!
+    (
+      sleeper=""
+      trap '[[ -z "$sleeper" ]] || kill "$sleeper" 2>/dev/null || true; exit 0' TERM
+      sleep "$limit" & sleeper=$!
+      wait "$sleeper"
+      kill -KILL "$agent_pid" 2>/dev/null || true
+    ) & watchdog=$!
+    wait "$agent_pid" 2>/dev/null || rc=$?
+    kill "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
+    if [[ $rc -eq 137 ]]; then
+      log "SSH agent did not respond within ${limit}s. Set HITCHLAUNCH_SSH_KEY to use the deploy key directly, or restart the SSH agent."
+      return 124
+    fi
+  fi
+  "$SSH" "$@"
 }
 
 # A new host takes a minute or two before it accepts SSH. Wrong keys fail right away.
 wait_for_ssh() { # wait_for_ssh <user@address>
-  local i out
+  local i out rc
   for i in $(seq 1 30); do
-    if out="$("$SSH" "${SSH_OPTS[@]}" "$1" true 2>&1)"; then return 0; fi
+    rc=0
+    out="$(ssh_run "${SSH_OPTS[@]}" "$1" true 2>&1)" || rc=$?
+    if [[ $rc -eq 0 ]]; then return 0; fi
+    if [[ $rc -eq 124 ]]; then die "$1: $out"; fi
     case "$out" in
       *"Permission denied"*|*"Host key verification failed"*|*"REMOTE HOST IDENTIFICATION HAS CHANGED"*) die "$1: $out" ;;
     esac
@@ -5097,7 +5165,7 @@ deploy_host() { # deploy_host <host> <dry run 0|1>
   shared_room_check "$host" 0
   # Run as root: apps live in /opt/hitchlaunch/apps, which cloud-init created as root.
   # shellcheck disable=SC2016 # expanded by the remote shell
-  if ! remote_script "$host" 0 | "$SSH" "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi'; then
+  if ! remote_script "$host" 0 | ssh_run "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi'; then
     die "$host: deploy failed (see the output above)"
   fi
   while IFS= read -r url; do report_url "$host" "$url"; done < <(jq -r --arg h "$host" '.[$h].urls[]' "$TMP/targets.json")
@@ -5166,6 +5234,12 @@ cmd_deploy() {
 
   for var in $(jq -r '.[].password_env' "$TMP/registries.json"); do
     [[ -n "${!var:-}" ]] || die "deploy: \$$var is not set (registries in apps.tfvars); export it or add it to $(rel "$(state_root)")/.env"
+  done
+  for h in "${hosts[@]}"; do
+    if jq -e --arg h "$h" '.[$h].tunnel == true' "$TMP/targets.json" >/dev/null &&
+      ! jq -e --arg h "$h" '.[$h] | strings | length > 0' "$TMP/tunnel_tokens.json" >/dev/null; then
+      die "deploy: $h has a Cloudflare tunnel without a token. Resume the cutover with hitchlaunch up, or run hitchlaunch apply cloudflare to finish preparing the tunnel"
+    fi
   done
   [[ "${HITCHLAUNCH_CHECK_IMAGES:-1}" == "0" ]] || check_images "${hosts[@]}"
 
@@ -5435,6 +5509,33 @@ billing_var() { [[ -f "$(billing_file)" ]] || return 0; tfvar "$(billing_file)" 
 # no_room_file: when up first found no room anywhere, as seconds since the epoch
 no_room_file() { echo "$(state_root)/no-room.since"; }
 
+# Keep the project clock in the shared store when runners need it across runs.
+no_room_since() {
+  if [[ $STATE_ON -eq 1 && -n "$(billing_var paid_fallback)" ]]; then
+    record_pull billing | jq -r '.no_room_since // empty'
+  else
+    cat "$(no_room_file)" 2>/dev/null || true
+  fi
+}
+
+save_no_room_since() {
+  local since="$1" record updated
+  if [[ $STATE_ON -eq 1 && -n "$(billing_var paid_fallback)" ]]; then
+    record="$(record_pull billing)" || return 1
+    if [[ -z "$record$since" ]]; then return 0; fi
+    [[ -n "$record" ]] || record='{}'
+    updated="$(jq -c --arg since "$since" '.no_room_since = ($since | if . == "" then null else tonumber end)' <<< "$record")"
+    if [[ "$updated" != "$record" ]]; then
+      printf '%s\n' "$updated" > "$TMP/billing.record"
+      record_push billing "$TMP/billing.record"
+    fi
+  elif [[ -n "$since" ]]; then
+    printf '%s\n' "$since" > "$(no_room_file)"
+  else
+    rm -f "$(no_room_file)"
+  fi
+}
+
 # billed_so_far: this month's bill so far in dollars where hitchlaunch can read it (OCI's usage
 # API), 0 where it can't
 billed_so_far() {
@@ -5452,7 +5553,9 @@ billed_so_far() {
 paid_fallback_gate() {
   local days since cost cap billed now elapsed
   days="$(billing_var paid_fallback_after_days)"; days="${days:-7}"
-  since="$(cat "$(no_room_file)" 2>/dev/null || true)"
+  [[ "$days" =~ ^(0|[1-9][0-9]{0,4})$ ]] || die "paid_fallback_after_days must be a non-negative number of days"
+  since="$(no_room_since)" || return 1
+  if [[ "$days" == 0 && -z "$since" ]]; then since="$(date +%s)"; fi
   now="$(date +%s)"
   if [[ ! "$since" =~ ^[0-9]+$ ]]; then
     log "up: the paid fallback $(billing_var paid_fallback) waits until the free targets have had no room for $days day(s); the clock starts when a run finds none" >&2
@@ -5465,8 +5568,14 @@ paid_fallback_gate() {
   fi
   cost="$(billing_var paid_fallback_monthly_usd)"
   cap="$(billing_var spend_cap_usd)"
+  if [[ "$(meta "$(billing_var paid_fallback)" free_tier_type)" == none ]] &&
+    { [[ ! "$cost" =~ ^[0-9]+(\.[0-9]+)?$ || ! "$cap" =~ ^[0-9]+(\.[0-9]+)?$ ]] ||
+      ! awk -v c="$cost" -v cap="$cap" 'BEGIN { exit !(c > 0 && cap > 0) }'; }; then
+    log "up: the paid fallback needs a positive paid_fallback_monthly_usd and spend_cap_usd in billing.tfvars"
+    return 1
+  fi
   if [[ -n "$cap" ]]; then
-    if [[ ! "$cost" =~ ^[0-9.]+$ ]]; then
+    if [[ ! "$cost" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
       log "up: the paid fallback is held back: spend_cap_usd is set, but paid_fallback_monthly_usd isn't, so what it would cost can't be checked against the cap" >&2
       return 1
     fi
@@ -5578,7 +5687,7 @@ doctor_money() {
   fb="$(billing_var paid_fallback)"; cost="$(billing_var paid_fallback_monthly_usd)"; cap="$(billing_var spend_cap_usd)"
   if [[ -n "$fb" ]]; then
     if [[ ! -f "$PROVIDERS_DIR/$fb/provider.yaml" || ! -d "$PROVIDERS_DIR/$fb/stack" ]]; then
-      check fail "paid_fallback $fb has no stack to make: hitchlaunch list shows the ones that exist (Hetzner is only planned)"
+      check fail "paid_fallback $fb has no stack to make: hitchlaunch list shows the ones that exist"
     elif ! is_configured "$fb"; then
       check fail "paid_fallback $fb has no terraform.tfvars yet: hitchlaunch init $fb writes an example"
     else
@@ -5621,6 +5730,7 @@ up_targets() {
       *) die "targets in apps.tfvars: $t is a $(meta "$t" layer) stack, not a host or a container platform" ;;
     esac
     [[ -d "$PROVIDERS_DIR/$t/stack" ]] || die "targets in apps.tfvars: $t has no stack yet (status: $(meta "$t" status))"
+    [[ "$(meta "$t" free_tier_type)" != none || "$t" == "$(billing_var paid_fallback)" || -z "$(meta "$t" free_tier_type)" ]] || die "targets in apps.tfvars: $t is paid. Set paid_fallback in billing.tfvars, or use hitchlaunch apply $t"
     is_configured "$t" || die "targets in apps.tfvars: $t has no $(rel "$(config_dir "$t")")/terraform.tfvars (hitchlaunch init $t writes an example)"
     [[ "$seen" != *" $t "* ]] || continue
     seen="$seen$t "
@@ -5631,6 +5741,7 @@ up_targets() {
     [[ "$seen" != *" $p "* ]] || continue
     case "$(meta "$p" layer)" in host|platform) ;; *) continue ;; esac
     [[ "$(meta "$p" status)" == "ready" && -d "$PROVIDERS_DIR/$p/stack" ]] || continue
+    [[ "$(meta "$p" free_tier_type)" != none ]] || continue
     is_configured "$p" || continue
     seen="$seen$p "
     echo "$p"
@@ -5653,6 +5764,8 @@ default_host() {
     h="$(target_host "$t")"
     if [[ -n "$h" ]]; then echo "$h"; return 0; fi
   done
+  t="$(billing_var paid_fallback)"
+  if [[ -n "$t" ]] && is_deployed "$t"; then target_host "$t"; fi
 }
 
 # up_keeps_data: whether an app of the project mounts a volume, which stays on the target it
@@ -5806,6 +5919,111 @@ host_ssh_info() {
     | jq -r --arg h "$1" '.[] | select("\(.provider)-\(.name)" == $h) | [(.public_ip // .private_ip // ""), (.ssh_user // "ubuntu")] | @tsv' | head -n1
 }
 
+cmd_migrate_freelunch() {
+  local base="${HITCHLAUNCH_PROJECT:-$PWD}" host="" dry_run=0 old dest env_file address user file pid
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run) dry_run=1 ;;
+      --host) [[ -n "${2:-}" ]] || die "migrate-from-freelunch: --host takes a host name"; host="$2"; shift ;;
+      *) die "migrate-from-freelunch: unknown argument $1" ;;
+    esac
+    shift
+  done
+  if [[ -n "$host" ]]; then
+    [[ -n "$PROJECT" ]] || die "migrate-from-freelunch: migrate the local project first"
+    need_tf
+    resolve_state_refs
+    sync_start inventory
+    cmd_hybrid >/dev/null
+    IFS=$'\t' read -r address user < <(host_ssh_info "$host") || true
+    [[ -n "${address:-}" ]] || die "migrate-from-freelunch: $host is not a VM in the inventory"
+    ssh-keygen -F "$address" -f "$(state_root)/known_hosts" >/dev/null 2>&1 || die "migrate-from-freelunch: pin the host key first with hitchlaunch trust $host"
+    if [[ $dry_run -eq 1 ]]; then
+      log "migrate-from-freelunch: would stop the legacy Compose apps on $host and move /opt/freelunch to /opt/hitchlaunch"
+      return 0
+    fi
+    ssh_options yes
+    # shellcheck disable=SC2016 # expanded on the VM
+    ssh_run "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' <<'EOF'
+set -euo pipefail
+old=/opt/freelunch
+new=/opt/hitchlaunch
+if [[ -L "$old" && "$old" -ef "$new" ]]; then exit 0; fi
+if [[ ! -e "$old" && ! -L "$old" && -f "$new/.freelunch-migrated" ]]; then
+  ln -s "$new" "$old"
+  exit 0
+fi
+[[ -d "$old/apps" && ! -L "$old" ]] || { echo "No legacy app directory at $old/apps" >&2; exit 1; }
+[[ ! -e "$new" && ! -L "$new" ]] || { echo "$new already exists. Review both directories before moving the app data." >&2; exit 1; }
+install -d "$old/locks"
+exec 9>"$old/locks/deploy.lock"
+flock -w 60 9 || { echo "A deployment is still using $old" >&2; exit 1; }
+for file in "$old"/apps/*/compose.yaml; do
+  [[ -f "$file" ]] || continue
+  docker compose --project-directory "${file%/*}" stop
+done
+touch "$old/.freelunch-migrated"
+mv -T "$old" "$new"
+ln -s "$new" "$old"
+EOF
+    log "migrate-from-freelunch: $host uses /opt/hitchlaunch. Run hitchlaunch deploy $host to start its apps."
+    return 0
+  fi
+
+  base="${base%/}"
+  case "${base##*/}" in .freelunch|.hitchlaunch) base="${base%/*}" ;; esac
+  if [[ -n "$PROJECT" ]]; then base="${PROJECT%/*}"; fi
+  old="$base/.freelunch"
+  dest="$base/.hitchlaunch"
+  if [[ -d "$old" ]]; then
+    [[ ! -e "$dest" && ! -L "$dest" && ! -L "$old" ]] || die "migrate-from-freelunch: $dest already exists or the legacy folder is a symlink. Review the project folders before merging them"
+    for file in "$old"/*/wait.state; do
+      [[ -f "$file" ]] || continue
+      grep -qx 'state=waiting' "$file" || continue
+      pid="$(sed -n 's/^pid=//p' "$file")"
+      if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
+        die "migrate-from-freelunch: wait $pid is still running. Stop it before moving its project directory"
+      fi
+    done
+  else
+    [[ -d "$dest" ]] || die "migrate-from-freelunch: no .freelunch folder in $base"
+    old="$dest"
+  fi
+  if [[ $dry_run -eq 1 ]]; then
+    log "migrate-from-freelunch: would migrate $old to $dest and rename legacy environment keys"
+    return 0
+  fi
+  env_file="$old/.env"
+  if [[ -f "$env_file" ]]; then
+    [[ ! -L "$env_file" ]] || die "migrate-from-freelunch: .env is a symlink. Rename its FREELUNCH_ variables in the referenced file first"
+    TMP="$(mktemp -d)"
+    if ! (umask 077; awk '
+      /^[[:space:]]*(export[[:space:]]+)?(FREELUNCH|HITCHLAUNCH)_[A-Z0-9_]+=/ {
+        key = $0; sub(/=.*/, "", key); sub(/^[[:space:]]*(export[[:space:]]+)?/, "", key)
+        sub(/^FREELUNCH_/, "HITCHLAUNCH_", key)
+        value = substr($0, index($0, "="))
+        if (key in seen) {
+          if (seen[key] != value) { print "Conflicting values for " key > "/dev/stderr"; failed = 1 }
+          next
+        }
+        seen[key] = value
+        sub(/FREELUNCH_/, "HITCHLAUNCH_")
+      }
+      { print }
+      END { if (failed) exit 1 }
+    ' "$env_file" > "$TMP/env"); then
+      die "migrate-from-freelunch: reconcile the listed environment keys first"
+    fi
+    if ! cmp -s "$env_file" "$TMP/env"; then
+      file="$(mktemp "$old/.env.migrate.XXXXXX")"
+      cat "$TMP/env" > "$file"
+      mv -f "$file" "$env_file"
+    fi
+  fi
+  [[ "$old" == "$dest" ]] || mv "$old" "$dest"
+  log "migrate-from-freelunch: project ready in $dest. The backend and keychain references keep their existing names."
+}
+
 # Resolve the app to a VM path or a container platform service.
 app_target() {
   local area="$1" app="$2" want="${3:-}" apps_file tunnel_state=""
@@ -5843,7 +6061,7 @@ vol_target() {
 
 # host_ssh <command>: run a command on APP_HOST, with $S for sudo when the user isn't root
 host_ssh() {
-  "$SSH" "${SSH_OPTS[@]}" "$APP_USER@$APP_ADDR" "S=''; [ \"\$(id -u)\" -eq 0 ] || S='sudo -n'; $1"
+  ssh_run "${SSH_OPTS[@]}" "$APP_USER@$APP_ADDR" "S=''; [ \"\$(id -u)\" -eq 0 ] || S='sudo -n'; $1"
 }
 
 # vol_list <folder>: the names of the volumes of the app in that folder on the host
@@ -5883,8 +6101,15 @@ vol_push() {
   have="$(vol_list "$APP_FOLDER")" || die "volume: can't list the volumes of $app on $APP_HOST"
   for f in "$dir"/*.tar.gz; do
     v="$(basename "$f" .tar.gz)"
+    [[ "$v" =~ ^[A-Za-z0-9_.-]+$ ]] || die "volume: invalid volume name '$v' in $(rel "$f")"
     grep -qxF "$v" <<< "$have" || die "volume: $APP_HOST has no volume $v for $app (it has: ${have:-none}). Deploy the app there first (hitchlaunch deploy)"
+    tar tzf "$f" >/dev/null 2>&1 || die "volume: $(rel "$f") is not a readable tar.gz archive"
   done
+  if [[ "${VOL_REQUIRE_ALL:-0}" == 1 ]]; then
+    while IFS= read -r v; do
+      [[ -f "$dir/$v.tar.gz" ]] || die "volume: $(rel "$dir") needs $v.tar.gz to move all volumes of $app"
+    done <<< "$have"
+  fi
   log "volume: stopping $app on $APP_HOST while its volumes are restored"
   host_ssh "\$S docker compose $compose stop" >/dev/null || die "volume: can't stop $app on $APP_HOST"
   for f in "$dir"/*.tar.gz; do
@@ -5895,8 +6120,10 @@ vol_push() {
     log "volume: $v restored"
     n=$((n + 1))
   done
-  host_ssh "\$S docker compose $compose start" >/dev/null || die "volume: restored $n volume(s), but $app wouldn't start on $APP_HOST (hitchlaunch deploy $APP_HOST)"
-  log "volume: $n volume(s) of $app pushed to $APP_HOST, and $app started"
+  if [[ "${VOL_STAGED:-0}" != 1 ]]; then
+    host_ssh "\$S docker compose $compose start" >/dev/null || die "volume: restored $n volume(s), but $app wouldn't start on $APP_HOST (hitchlaunch deploy $APP_HOST)"
+  fi
+  log "volume: $n volume(s) of $app pushed to $APP_HOST"
 }
 
 cmd_volume() {
@@ -5930,12 +6157,13 @@ cmd_volume() {
 
 # up_data_apps: the apps whose Compose file lists volumes
 up_data_apps() {
-  local app compose
-  while IFS=$'\t' read -r app compose; do
+  local app compose host
+  while IFS=$'\t' read -r app compose host; do
     [[ -n "$compose" ]] || continue
+    [[ -z "${1:-}" || -z "$host" || "$host" == "$1" ]] || continue
     [[ "$compose" == /* ]] || compose="$(state_root)/$compose"
     if grep -Eq '^[[:space:]]*volumes:' "$compose" 2>/dev/null; then echo "$app"; fi
-  done < <(tfvars_map "$(state_root)/apps.tfvars" apps compose)
+  done < <(tfvars_map "$(state_root)/apps.tfvars" apps compose host)
 }
 
 # up_copy_data <from target> <to target>: the data of the apps with volumes goes along with a
@@ -5944,14 +6172,13 @@ up_data_apps() {
 up_copy_data() {
   local src="$1" dst="$2" from_host to_host app dir stamp tenants
   if is_platform "$src" || is_platform "$dst"; then
-    log "up: the data stays on $src: volumes on a container platform aren't copied over SSH"
-    return 0
+    die "up: automatic volume copy needs two VMs. For a move from a container platform to a VM, use --volume-backups <dir> or --restore"
   fi
   from_host="$(target_host "$src")"; to_host="$(target_host "$dst")"
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   tenants="$(host_tenants "$from_host" 2>/dev/null || true)"
   [[ -z "$tenants" ]] || log "up: $(paste -sd, - <<< "$tenants" | sed 's/,/, /g') also run on $from_host, and stay there: only this project's apps move"
-  for app in $(up_data_apps); do
+  for app in $(up_data_apps "$to_host"); do
     dir="$(state_root)/backups/$app/move-$stamp"
     # an app with a backup is backed up first, from the old host, before anything is stopped
     if jq -e --arg a "$app" '[.[].apps | select(has($a)) | .[$a].backup] | any(. != null)' "$TMP/targets.json" >/dev/null 2>&1; then
@@ -5962,7 +6189,7 @@ up_copy_data() {
     VOL_STOP=1 vol_target "$app" "$from_host"
     VOL_STOP=1 vol_pull "$app" "$dir"
     vol_target "$app" "$to_host"
-    vol_push "$app" "$dir"
+    VOL_REQUIRE_ALL=1 vol_push "$app" "$dir"
   done
 }
 
@@ -5981,7 +6208,7 @@ backup_fresh() {
   ssh-keygen -F "$address" -f "$(state_root)/known_hosts" >/dev/null 2>&1 || return 1
   ssh_options yes
   # the backup folder is root's
-  out="$("$SSH" "${SSH_OPTS[@]}" "$user@$address" "S=''; [ \"\$(id -u)\" -eq 0 ] || S='sudo -n'; echo last=\$(\$S cat /opt/hitchlaunch/backup/$HOST_NS$app.last 2>/dev/null); echo now=\$(date +%s)" 2>/dev/null)" || return 1
+  out="$(ssh_run "${SSH_OPTS[@]}" "$user@$address" "S=''; [ \"\$(id -u)\" -eq 0 ] || S='sudo -n'; echo last=\$(\$S cat /opt/hitchlaunch/backup/$HOST_NS$app.last 2>/dev/null); echo now=\$(date +%s)" 2>/dev/null)" || return 1
   last="$(sed -n 's/^last=//p' <<< "$out")"; now="$(sed -n 's/^now=//p' <<< "$out")"
   [[ "$last" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]] || return 1
   [[ $((now - last)) -lt $interval ]]
@@ -5990,19 +6217,31 @@ backup_fresh() {
 # up_restore_data <host> <restore 0|1> <target>: after a deploy to a host whose volumes for an app with a backup
 # are empty (a new VM): with --restore put the latest snapshot in, before the routes move; without, say how
 up_restore_data() {
-  local host="$1" doit="$2" app p out rc time
+  local host="$1" doit="$2" app p out rc time required="${4:-}" configured
   local -a paths
   is_platform "$3" && return 0
-  for app in $(backup_apps "$host"); do
+  configured="$(backup_apps "$host")"
+  for app in $required; do
+    grep -qxF "$app" <<< "$configured" || die "up: $app needs an off-server backup configured on $host before its data can move"
+  done
+  for app in $configured; do
     app_target up "$app" "$host"
     paths=()
     while IFS= read -r p; do [[ -z "$p" ]] || paths+=("$p"); done < <(jq -r --arg a "$app" '[.[].apps | select(has($a)) | .[$a].backup.paths[]?] | .[]' "$TMP/targets.json")
     rc=0; out="$(restore_script "$app" check "" 0 0 ${paths[@]+"${paths[@]}"} | restore_ssh)" || rc=$?
-    [[ $rc -eq 0 && "$out" != *nonempty* ]] || continue
+    if [[ $rc -ne 0 || "$out" == *nonempty* ]]; then
+      if grep -qxF "$app" <<< "$required"; then die "up: can't restore $app into empty volumes on $host. Check its backup configuration and destination volumes"; fi
+      continue
+    fi
     time="$(host_ssh "\$S docker run --rm --env-file /opt/hitchlaunch/backup/$APP_FOLDER.env $(restic_image) snapshots --json --host $app" 2>/dev/null | jq -r '.[-1].time // empty' 2>/dev/null || true)"
-    [[ -n "$time" ]] || continue
+    if [[ -z "$time" ]]; then
+      if grep -qxF "$app" <<< "$required"; then die "up: no usable off-server snapshot of $app was found. The routes were not moved"; fi
+      continue
+    fi
     if [[ "$doit" -eq 1 ]]; then
-      restore_script "$app" restore latest 0 "${HITCHLAUNCH_DEPLOY_TIMEOUT:-180}" ${paths[@]+"${paths[@]}"} | restore_ssh \
+      local staged=0
+      if grep -qxF "$app" <<< "$required"; then staged=1; fi
+      RESTORE_STAGE_ONLY="$staged" restore_script "$app" restore latest 0 "${HITCHLAUNCH_DEPLOY_TIMEOUT:-180}" ${paths[@]+"${paths[@]}"} | restore_ssh \
         || die "up: putting the backup of $app back failed (above). The routes were not moved; hitchlaunch restore $app tries again"
       log "up: restored $app from the backup of $time"
     else
@@ -6023,7 +6262,7 @@ host_tenants() {
   ssh_options yes
   # shellcheck disable=SC2016 # expanded by the remote shell
   out="$(printf '%s\n' 'for d in /opt/hitchlaunch/tenants/*/; do [ -f "${d}apps" ] && basename "$d"; done; true' \
-    | "$SSH" "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null)" || return 1
+    | ssh_run "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null)" || return 1
   grep -v '^_owner$' <<< "$out" || true
 }
 
@@ -6086,30 +6325,87 @@ up_tunnels() {
   jq -r '(.outputs.tunnels.value // {}) | to_entries[] | [.key, .value] | @tsv' "$state" 2>/dev/null || true
 }
 
+# Prefer actual DNS record targets: a targeted tunnel apply can already have updated
+# the planned route outputs even though DNS still points at the source.
+up_route_hosts() {
+  jq -ec '
+    [.resources[]? | select(.module == "module.tunnel" and .type == "cloudflare_dns_record" and .name == "route")
+      | .instances[]?.attributes.content | strings | ascii_downcase | sub("\\.$"; "")] as $dns
+    | if ($dns | length) > 0 then
+        [(.outputs.tunnels.value // {}) | to_entries[] | select("\(.value).cfargotunnel.com" as $target | $dns | index($target)) | .key]
+      else .outputs.routes.value | select(type == "object") | [.[].host]
+      end | unique
+  ' "$(config_dir cloudflare)/terraform.tfstate"
+}
+
 # up_make_tunnel <host>: apply the Cloudflare stack for <host>'s tunnel alone, so the routes
 # and the other tunnels stay as they are
 up_make_tunnel() {
   local mod='module.tunnel.cloudflare_zero_trust_tunnel_cloudflared.host' cfg='module.tunnel.cloudflare_zero_trust_tunnel_cloudflared_config.host'
   local tok='module.tunnel.data.cloudflare_zero_trust_tunnel_cloudflared_token.host'
-  cmd_lifecycle apply cloudflare -- "-target=${mod}[\"$1\"]" "-target=${cfg}[\"$1\"]" "-target=${tok}[\"$1\"]"
+  local retained
+  retained="$(up_tunnels | cut -f1 | jq -Rsc 'split("\n") | map(select(length > 0))')"
+  cmd_lifecycle apply cloudflare -- "-var=retained_tunnel_hosts=$retained" "-target=${mod}[\"$1\"]" "-target=${cfg}[\"$1\"]" "-target=${tok}[\"$1\"]"
 }
 
 # up_stop_cloudflared <host>: stop cloudflared on a host that no longer serves the app, so its
 # tunnel has no connections left. Best effort: the host may be gone or its key not pinned.
 up_stop_cloudflared() {
-  local host="$1" address user
+  local host="$1" address user project code
+  if [[ "$host" == northflank-* ]]; then
+    [[ -n "${NORTHFLANK_API_TOKEN:-}" ]] || return 1
+    project="$(jq -r --arg h "$host" '.outputs.platforms.value[]? | select("\(.provider)-\(.name)" == $h) | .id' "$(config_dir northflank)/terraform.tfstate")"
+    [[ -n "$project" ]] || return 1
+    code="$(nf GET "/projects/$project/services/cloudflared")"
+    [[ "$code" != 404 ]] || return 0
+    nf_ok "$code" && nf_mine "$(jq -r '.data.description // empty' "$TMP/nf.json")" || return 1
+    if jq -e '.data.deployment.instances == 0' "$TMP/nf.json" >/dev/null; then return 0; fi
+    nf_ok "$(nf POST "/projects/$project/services/cloudflared/pause")"
+    return
+  fi
   IFS=$'\t' read -r address user < <(host_ssh_info "$host") || true
   [[ -n "${address:-}" ]] || return 1
   ssh-keygen -F "$address" -f "$(state_root)/known_hosts" >/dev/null 2>&1 || return 1
   ssh_options yes
   # shellcheck disable=SC2016 # expanded by the remote shell
   printf '%s\n' "cd /opt/hitchlaunch/apps/$(host_ns "$host")cloudflared 2>/dev/null && docker compose stop" \
-    | "$SSH" "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' >/dev/null 2>&1
+    | ssh_run "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' >/dev/null 2>&1
 }
 
 # move_file: the record of a move in progress: from=<hosts the tunnels were on> and to=<new host>.
 # up writes it when the new tunnel is made and removes it when the routes have moved.
 move_file() { echo "$(state_root)/up-move.state"; }
+
+move_record_load() {
+  local file
+  [[ $STATE_ON -eq 1 ]] || return 0
+  MOVE_JOURNAL="$(record_pull cutover)" || return 1
+  [[ -n "$MOVE_JOURNAL" ]] || return 0
+  file="$(move_file)"
+  if jq -e '.move != null' <<< "$MOVE_JOURNAL" >/dev/null; then
+    jq -r '.move' <<< "$MOVE_JOURNAL" > "$file.new"
+    mv "$file.new" "$file"
+  else
+    rm -f "$file"
+  fi
+}
+
+move_record_save() {
+  local record updated file
+  [[ $STATE_ON -eq 1 ]] || return 0
+  record="$MOVE_JOURNAL"
+  [[ -n "$record" ]] || record='{}'
+  file="$(move_file)"
+  if [[ -f "$file" ]]; then
+    updated="$(jq -c --rawfile move "$file" '.move = $move' <<< "$record")"
+  else
+    updated="$(jq -c '.move = null' <<< "$record")"
+  fi
+  [[ "$updated" != "$record" ]] || return 0
+  printf '%s\n' "$updated" > "$TMP/cutover.record"
+  record_push cutover "$TMP/cutover.record"
+  MOVE_JOURNAL="$(cat "$TMP/state/record-cutover.record")"
+}
 
 # cmd_rollback: a move that stopped halfway, or went wrong, undone by moving back: the previous
 # host gets its tunnel again, cloudflared and the app are deployed there, and once cloudflared
@@ -6118,8 +6414,9 @@ cmd_rollback() {
   [[ $# -eq 0 ]] || die "rollback takes no arguments"
   need_tf
   command -v jq >/dev/null || die "jq is required for 'rollback'"
-  local file from to old_tunnels
+  local file from to old_tunnels ROLLBACK_FROM MOVE_JOURNAL=""
   file="$(move_file)"
+  move_record_load
   [[ -f "$file" ]] || die "rollback: no move is recorded in $(rel "$(state_root)"): up records one when it starts moving an app, and removes it when the routes have moved. Nothing to undo"
   from="$(sed -n 's/^from=//p' "$file" | awk '{ print $1 }')"
   to="$(sed -n 's/^to=//p' "$file")"
@@ -6127,14 +6424,16 @@ cmd_rollback() {
   [[ -n "$TMP" ]] || TMP="$(mktemp -d)"
   log "rollback: moving the app back from $to to $from"
   export HITCHLAUNCH_DEFAULT_HOST="$from"
+  ROLLBACK_FROM="$to"
   cmd_hybrid >/dev/null
   # what the routes leave: every tunnel but the one they go back to
   old_tunnels="$(up_tunnels | awk -F'\t' -v h="$from" '$1 != h')"
   up_make_tunnel "$from"
-  cmd_deploy
+  cmd_deploy "$from"
   up_wait_tunnel "$from"
-  up_move_routes "$old_tunnels"
+  up_move_routes "$old_tunnels" "$from"
   rm -f "$file"
+  move_record_save
   log "rollback: the routes go to $from again. $to still runs the app, unused now; hitchlaunch destroy removes it"
 }
 
@@ -6179,11 +6478,25 @@ up_wait_tunnel() {
 
 # Check that the new connector is ready before removing the old tunnel.
 up_move_routes() {
-  local old="$1" host id tries=0 max="${HITCHLAUNCH_TUNNEL_RETRIES:-10}" out rc
+  local old="$1" destination="$2" host id tries=0 max="${HITCHLAUNCH_TUNNEL_RETRIES:-10}" out rc retained routes state cutover_urls=() url
   [[ -n "$TMP" ]] || TMP="$(mktemp -d)"
   out="$TMP/cloudflare-move.out"
+  retained="$(cut -f1 <<< "$old" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+  # The old tunnel and its ingress stay in place until the DNS records point at the new tunnel.
+  cmd_lifecycle apply cloudflare -- "-var=retained_tunnel_hosts=$retained" -target=module.tunnel.cloudflare_dns_record.route
+  state="$(config_dir cloudflare)/terraform.tfstate"
+  routes="$(up_route_hosts)" \
+    || die "up: DNS was applied but the state doesn't list the route hosts. Run hitchlaunch up again to finish the move"
+  while IFS= read -r url; do
+    [[ -z "$url" ]] || cutover_urls+=("$url")
+  done < <(jq -r --arg h "$destination" '.outputs.routes.value | to_entries[] | select(.value.host == $h) | "https://\(.key)"' "$state")
+  if [[ "${HITCHLAUNCH_VERIFY:-1}" != 0 && ${#cutover_urls[@]} -gt 0 ]]; then
+    verify_urls "${HITCHLAUNCH_VERIFY_PATH:-}" "${HITCHLAUNCH_VERIFY_TIMEOUT:-180}" "${cutover_urls[@]}" \
+      || die "up: the destination did not answer after the DNS switch. The old connector is still available. Run hitchlaunch rollback to switch back"
+  fi
   while IFS=$'\t' read -r host id; do
     [[ -n "$host" ]] || continue
+    if jq -e --arg h "$host" 'index($h) != null' <<< "$routes" >/dev/null; then continue; fi
     if up_stop_cloudflared "$host"; then log "up: stopped cloudflared on $host, so its tunnel can go"
     else log "up: couldn't stop cloudflared on $host (unreachable, or its key isn't pinned); its tunnel is deleted once it disconnects"; fi
   done <<< "$old"
@@ -6201,22 +6514,28 @@ up_move_routes() {
       continue
     fi
     cat "$out" >&2
-    die "up: the routes could not move to the new tunnel (above). The app already runs on the new host; hitchlaunch apply cloudflare finishes the move once the old tunnel has no connections, or hitchlaunch rollback moves the app back"
+    die "up: the routes are on the new tunnel, but Cloudflare cleanup failed (above). Run hitchlaunch up to retry cleanup, or hitchlaunch rollback to move the routes back"
   done
 }
 
 cmd_up() {
   need_tf
   command -v jq >/dev/null || die "jq is required for 'up'"
-  local dry_run=0 move=0 restore=0 made_target=0 a t list chosen="" tried=() skipped=() rc reason out host others=() tunnel verb=runs old_tunnels="" moving=0 move_data_from=""
-  for a in "$@"; do
-    case "$a" in
+  local dry_run=0 move=0 restore=0 made_target=0 t list chosen="" tried=() skipped=() rc reason out host others=() tunnel verb=runs old_tunnels="" moving=0 move_data_from="" recorded="" route_sources=""
+  local archives="" data_apps="" required_restore="" staging_apps="" data_ready=0 app from_host record MOVE_JOURNAL=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
       --dry-run) dry_run=1 ;;
       --move)    move=1 ;;
       --restore) restore=1 ;;
-      *)         die "up: unknown argument $a (up takes --dry-run, --move and --restore)" ;;
+      --volume-backups)
+        [[ -d "${2:-}" ]] || die "up: --volume-backups takes a directory with per-app volume archives"
+        archives="$(abs_path "$2")"; move=1; shift ;;
+      *) die "up: unknown argument $1 (see hitchlaunch help)" ;;
     esac
+    shift
   done
+  [[ -z "$archives" || $restore -eq 0 ]] || die "up: choose either --volume-backups or --restore for a move"
   list="$(up_targets)" || exit 1
   local targets=()
   while IFS= read -r t; do [[ -z "$t" ]] || targets+=("$t"); done <<< "$list"
@@ -6295,7 +6614,7 @@ cmd_up() {
     return 0
   fi
   if [[ -z "$chosen" ]]; then
-    [[ -f "$(no_room_file)" ]] || date +%s > "$(no_room_file)"
+    if [[ -z "$(no_room_since)" ]]; then save_no_room_since "$(date +%s)"; fi
     printf '%s\n' "${tried[@]}" | sed 's/^/  /' >&2
     die "up: no target has room right now (above). Nothing was deployed; the next run tries them again, and hitchlaunch apply <stack> --wait-for-capacity waits for one"
   fi
@@ -6303,7 +6622,7 @@ cmd_up() {
   if [[ -n "$fallback" && "$chosen" == "$fallback" ]]; then
     log "up: using the paid fallback $fallback, about \$$(billing_var paid_fallback_monthly_usd) a month. It bills until you destroy it (hitchlaunch destroy $fallback) once a free target has room"
   else
-    rm -f "$(no_room_file)"
+    save_no_room_since ""
   fi
 
   for t in "${targets[@]}"; do
@@ -6311,7 +6630,42 @@ cmd_up() {
   done
   host="$(target_host "$chosen")"
   [[ -n "$host" ]] || die "up: $chosen is deployed but its state lists no host or platform"
+  local HITCHLAUNCH_DEFAULT_HOST="${HITCHLAUNCH_DEFAULT_HOST:-$host}"
   cmd_hybrid >/dev/null
+  record="$(move_file)"
+  if is_configured cloudflare; then move_record_load; fi
+  if [[ -f "$record" ]]; then
+    recorded="$(sed -n 's/^to=//p' "$record")"
+    [[ "$recorded" == "$host" ]] || die "up: a move to $recorded is still open. Run hitchlaunch rollback before choosing $host"
+    move_data_from="$(sed -n 's/^data_from=//p' "$record")"
+    if grep -qx 'data_ready=1' "$record"; then data_ready=1; fi
+  fi
+  route_sources="$(up_route_hosts 2>/dev/null | jq -r '.[]' || true)"
+  data_apps="$(up_data_apps "$host")"
+  if [[ -n "$data_apps" && -z "$recorded$move_data_from" ]] && ! grep -qxF "$host" <<< "$route_sources"; then
+    for t in $(project_stacks); do
+      from_host="$(target_host "$t")"
+      if [[ -n "$from_host" ]] && grep -qxF "$from_host" <<< "$route_sources"; then move_data_from="$t"; break; fi
+    done
+  fi
+  if [[ -n "$archives" && -z "$move_data_from" && $data_ready -eq 0 ]]; then
+    die "up: no source volumes to move were identified. Use hitchlaunch volume push to import archives into an existing deployment"
+  fi
+  if [[ -n "$move_data_from" && "$move_data_from" != "$chosen" && $data_ready -eq 0 ]]; then
+    staging_apps="$data_apps"
+    [[ $move -eq 1 ]] || die "up: the app has data on $move_data_from. Use --move to bring it along"
+    if is_platform "$chosen"; then
+      die "up: the destination $chosen is a container platform. Import its app data with the provider's volume tools before moving the route"
+    fi
+    if [[ -n "$archives" ]]; then
+      for app in $data_apps; do
+        compgen -G "$archives/$app/*.tar.gz" >/dev/null || die "up: missing volume archives for $app in $(rel "$archives")"
+      done
+    elif is_platform "$move_data_from"; then
+      [[ $restore -eq 1 ]] || die "up: volumes on $move_data_from need an off-server snapshot (--move --restore) or exported archives (--volume-backups <dir>) before the routes can move"
+      required_restore="$data_apps"
+    fi
+  fi
 
   if [[ -d "$PROVIDERS_DIR/cloudflare/stack" ]] && is_configured cloudflare; then
     tunnel=yes
@@ -6319,11 +6673,16 @@ cmd_up() {
       tunnel="$(jq -r 'if .outputs.platforms.value[0].tunnel == false then "no" else "yes" end' "$(config_dir "$chosen")/terraform.tfstate")"
     fi
     if [[ "$tunnel" == yes ]]; then
-      # Tunnels of other hosts, when this host has none yet: the app is moving.
+      # The move record survives a partial apply, even if the destination tunnel now exists.
       old_tunnels="$(up_tunnels | awk -F'\t' -v h="$host" '$1 != h')"
-      if [[ -n "$old_tunnels" ]] && ! up_tunnels | awk -F'\t' -v h="$host" '$1 == h { f = 1 } END { exit !f }'; then
-        log "up: making the tunnel of $host first; the address keeps going to $(cut -f1 <<< "$old_tunnels" | paste -sd' ' -) until $host runs the app"
-        printf 'from=%s\nto=%s\n' "$(cut -f1 <<< "$old_tunnels" | paste -sd' ' -)" "$host" > "$(move_file)"
+      if [[ -n "$recorded" ]] || { [[ -n "$old_tunnels" ]] &&
+          { ! grep -qxF "$host" <<< "$route_sources" || [[ "$move" == 1 ]]; }; }; then
+        if [[ -z "$recorded" ]]; then
+          log "up: making the tunnel of $host first; the address keeps going to $(cut -f1 <<< "$old_tunnels" | paste -sd' ' -) until $host runs the app"
+          printf 'from=%s\nto=%s\ndata_from=%s\n' "$(cut -f1 <<< "$old_tunnels" | paste -sd' ' -)" "$host" "$move_data_from" > "$record.new"
+          mv "$record.new" "$record"
+          move_record_save
+        fi
         up_make_tunnel "$host"
         moving=1
       else
@@ -6335,13 +6694,39 @@ cmd_up() {
     fi
   fi
   [[ "$chosen" != "oci" ]] || up_trust "$host"
-  cmd_deploy
+  if [[ -n "$staging_apps" ]]; then
+    UP_STAGE_APPS="$staging_apps" cmd_deploy "$host"
+  elif [[ $moving -eq 1 ]]; then
+    cmd_deploy "$host"
+  else
+    cmd_deploy
+  fi
   # --move takes the data along: after deploy made the volumes on the new host, before the routes go
-  [[ -z "$move_data_from" || "$chosen" == "$move_data_from" ]] || up_copy_data "$move_data_from" "$chosen"
-  # an app with a backup and empty volumes on a new host gets its data back before the address moves here
-  up_restore_data "$host" "$restore" "$chosen"
+  if [[ $data_ready -eq 0 ]]; then
+    if [[ -n "$move_data_from" && "$chosen" != "$move_data_from" ]]; then
+      if [[ -n "$archives" ]]; then
+        for app in $data_apps; do
+          vol_target "$app" "$host"
+          VOL_REQUIRE_ALL=1 VOL_STAGED=1 vol_push "$app" "$archives/$app"
+        done
+      elif [[ -z "$required_restore" ]]; then
+        VOL_STAGED=1 up_copy_data "$move_data_from" "$chosen"
+      fi
+    fi
+    up_restore_data "$host" "$restore" "$chosen" "$required_restore"
+    [[ -z "$staging_apps" ]] || cmd_deploy "$host"
+    if [[ $moving -eq 1 ]]; then
+      printf 'data_ready=1\n' >> "$record"
+      move_record_save
+    fi
+  fi
   # cloudflared runs on the new host now: move the routes there and drop the old tunnel.
-  if [[ $moving -eq 1 ]]; then up_wait_tunnel "$host"; up_move_routes "$old_tunnels"; rm -f "$(move_file)"; fi
+  if [[ $moving -eq 1 ]]; then
+    up_wait_tunnel "$host"
+    up_move_routes "$old_tunnels" "$host"
+    rm -f "$record"
+    move_record_save
+  fi
   local urls=""
   [[ ! -f "$TMP/urls" ]] || urls="$(awk -F'\t' -v h="$host" '$1 == h { print $2 }' "$TMP/urls" | sort -u | paste -sd' ' -)"
   if [[ -n "$urls" ]]; then
@@ -6349,7 +6734,7 @@ cmd_up() {
     up_report "$urls"
     # a run that put the app somewhere new says where it is now
     if deploy_notify_on && [[ $moving -eq 1 || $made_target -eq 1 ]]; then notify_event move "$(notify_project): now at $urls (on $host)"; fi
-    if [[ "${HITCHLAUNCH_VERIFY:-1}" != 0 ]]; then
+    if [[ $moving -eq 0 && "${HITCHLAUNCH_VERIFY:-1}" != 0 ]]; then
       # shellcheck disable=SC2086 # the addresses are words
       verify_urls "${HITCHLAUNCH_VERIFY_PATH:-}" "${HITCHLAUNCH_VERIFY_TIMEOUT:-180}" $urls || die "up: deployed to $host, but the app doesn't answer. Its logs say why; the run fails so a broken app isn't taken for a live one"
     fi
@@ -8103,6 +8488,12 @@ northflank_deploy() {
       echo "PUT /projects/$project/services/deployment"
       redact_body < "$TMP/service.json"
     else
+      code="$(nf GET "/projects/$project/services/cloudflared")"
+      if nf_ok "$code" && nf_mine "$(jq -r '.data.description // empty' "$TMP/nf.json")" &&
+        jq -e '.data.deployment.instances == 0' "$TMP/nf.json" >/dev/null; then
+        code="$(nf POST "/projects/$project/services/cloudflared/resume")"
+        nf_ok "$code" || die "northflank: can't resume cloudflared ($code): $(nf_error)"
+      fi
       code="$(nf PUT "/projects/$project/services/deployment" "$TMP/service.json")"
       nf_ok "$code" || die "northflank: can't update cloudflared ($code): $(nf_error)"
       services+=(cloudflared)
@@ -8241,7 +8632,7 @@ cmd_shell() {
   fi
   # a terminal: the same options without BatchMode, which would refuse to ask for anything
   for o in "${SSH_OPTS[@]}"; do [[ "$o" == BatchMode=yes ]] || opts+=("$o"); done
-  "$SSH" -t "${opts[@]}" "$APP_USER@$APP_ADDR" "S=''; [ \"\$(id -u)\" -eq 0 ] || S='sudo -n'; \$S docker compose --project-directory $APP_DIR exec $service sh" || rc=$?
+  ssh_run -t "${opts[@]}" "$APP_USER@$APP_ADDR" "S=''; [ \"\$(id -u)\" -eq 0 ] || S='sudo -n'; \$S docker compose --project-directory $APP_DIR exec $service sh" || rc=$?
   exit "$rc"
 }
 
@@ -8344,6 +8735,7 @@ if [ $overwrite -eq 1 ]; then
 fi
 echo "--> \$app: restoring $snapshot"
 restic restore $(shq "$snapshot") --target / --host "\$app" || { echo "!! \$app: the restore failed; the app is stopped (hitchlaunch deploy starts it)" >&2; exit 1; }
+if [ "${RESTORE_STAGE_ONLY:-0}" = 1 ]; then exit 0; fi
 echo "--> \$app: starting"
 docker compose --project-directory "\$dir" up -d --wait --wait-timeout $timeout || { echo "!! \$app is not healthy after the restore" >&2; exit 5; }
 echo "--> \$app: restored"
@@ -8400,7 +8792,7 @@ cmd_restore() {
 # restore_ssh: run the script on stdin on APP_HOST as root
 restore_ssh() {
   # shellcheck disable=SC2016 # expanded by the remote shell
-  "$SSH" "${SSH_OPTS[@]}" "$APP_USER@$APP_ADDR" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi'
+  ssh_run "${SSH_OPTS[@]}" "$APP_USER@$APP_ADDR" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi'
 }
 
 # unit_run <area> <name>: start hitchlaunch-<name>.service on APP_HOST, follow its output until it is done (a
@@ -8487,7 +8879,7 @@ host_other_jobs() {
   printf 'me=%s\n%s\n' "$(shq "$me")" 'for d in /opt/hitchlaunch/tenants/*/; do
   t="$(basename "$d")"; [ "$t" = "$me" ] && continue; [ -f "${d}jobs" ] || continue
   while read -r n to heavy mins; do [ "$heavy" = 1 ] && echo "$t/$n|$to|$mins"; done < "${d}jobs"
-done; true' | "$SSH" "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null || true
+done; true' | ssh_run "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null || true
 }
 
 # job_overlap_lines: one line for every pair of heavy jobs on a host (the host's own reboot window counts as
@@ -9799,10 +10191,13 @@ oci_instance_age() {
 }
 
 cmd_trust() {
-  local host="" instance="" provider id address names known keys pinned shown key fp state=() a found
+  local host="" instance="" fingerprint="" provider id address names known keys pinned shown key fp state=() a found
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --instance) [[ -n "${2:-}" ]] || die "trust: --instance takes an OCID"; instance="$2"; shift ;;
+      --fingerprint)
+        [[ "${2:-}" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "trust: --fingerprint takes the SHA256 fingerprint from a trusted console"
+        fingerprint="$2"; shift ;;
       -*) die "trust: unknown option $1" ;;
       *) [[ -z "$host" ]] || die "trust: name one host, e.g. hitchlaunch trust oci-main (hitchlaunch inventory lists them)"; host="$1" ;;
     esac
@@ -9821,7 +10216,8 @@ cmd_trust() {
   # a host another project made has no stack here: its console is found by its instance
   if [[ -z "${provider:-}" ]] && grep -qxF "$host" <<< "$(shared_hosts)"; then provider=oci; id="$instance"; address=""; fi
   [[ -n "${provider:-}" ]] || die "trust: $host is not in the inventory (hitchlaunch inventory lists the hosts)"
-  [[ "$provider" == "oci" ]] || die "trust: reading host keys from the console works for OCI hosts so far. For $provider, compare the key deploy shows on first contact with the serial console (docs/deploy-a-container.md#check-the-host-key)"
+  [[ -z "$instance" || -z "$fingerprint" ]] || die "trust: choose either --instance or --fingerprint"
+  [[ "$provider" == "oci" || -n "$fingerprint" ]] || die "trust: reading host keys from the console works for OCI. For $provider, get a fingerprint from the server console and run hitchlaunch trust $host --fingerprint SHA256:..."
 
   # deploy reaches the host at the address apps.tfvars gives it, if any.
   names="$address"
@@ -9832,6 +10228,23 @@ cmd_trust() {
     if [[ -z "$names" ]]; then names="$address"; elif [[ "$address" != "$names" ]]; then names="$names,$address"; fi
   fi
   [[ -n "$address" ]] || die "trust: $host has no address"
+  if [[ -n "$fingerprint" ]]; then
+    known="$(state_root)/known_hosts"
+    shown="$(ssh-keyscan -T 5 "$address" 2>/dev/null | grep -oE '(ssh|ecdsa|sk)-[a-z0-9@.-]+ [A-Za-z0-9+/]+=*' | sort -u || true)"
+    while IFS= read -r key; do
+      fp="$(ssh-keygen -l -f /dev/stdin <<< "$address $key" 2>/dev/null | awk '{print $2}')" || continue
+      [[ "$fp" == "$fingerprint" ]] || continue
+      if ssh-keygen -F "$address" -f "$known" >/dev/null 2>&1; then
+        pinned="$(ssh-keygen -F "$address" -f "$known" | grep -v '^#' || true)"
+        grep -qFx "$key" <<< "$(cut -d' ' -f2- <<< "$pinned")" || die "trust: $address already has a different pinned key in $(rel "$known"). Review it before replacing it"
+      else
+        printf '%s %s\n' "$names" "$key" >> "$known"
+      fi
+      log "$host: pinned the key matching $fingerprint in $(rel "$known")"
+      return 0
+    done <<< "$shown"
+    die "trust: no SSH key offered by $address matches $fingerprint"
+  fi
   if [[ -z "$id" ]]; then
     # the instance of a shared host is the one of the tenancy that answers at its address
     found="$(oci_find_instances | awk -F'\t' -v a="$address" '$3 == a { print $2; exit }' || true)"
@@ -9844,7 +10257,7 @@ cmd_trust() {
   if [[ -z "$keys" ]]; then
     local age; age="$(oci_instance_age "$id")"
     if [[ "$age" =~ ^[0-9]+$ && "$age" -gt "${HITCHLAUNCH_FIRST_BOOT_WINDOW:-1800}" ]]; then
-      die "trust: the console of $host no longer has its host keys: it is $(fmt_duration "$age") old and has restarted since its first boot, which is when cloud-init prints them. Nothing can read them from the console now. deploy will show the key it meets on first contact: compare its fingerprint with the one on the VM itself before you trust it (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub, run in the OCI console connection), then pin it with ssh-keyscan $address >> $(rel "$(state_root)/known_hosts")"
+      die "trust: the console of $host no longer has its host keys: it is $(fmt_duration "$age") old and has restarted since its first boot. In the OCI console, run ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub and pass its fingerprint to hitchlaunch trust $host --fingerprint SHA256:..."
     fi
   fi
   [[ -n "$keys" ]] || die "trust: the console of $host has no host keys. cloud-init prints them at the end of the first boot: try again in a few minutes. After many boots they may be gone from the console; then check the key deploy shows on first contact"
@@ -10965,7 +11378,7 @@ probe_hosts_and_apps() {
     reach=null; why=""; out=""
     if [[ -z "$address" ]]; then why="it has no address"
     elif ! ssh-keygen -F "$address" -f "$(state_root)/known_hosts" >/dev/null 2>&1; then why="its host key isn't pinned yet (hitchlaunch trust $host)"
-    elif ! out="$(remote_status_script "$host" | "$SSH" "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null)"; then
+    elif ! out="$(remote_status_script "$host" | ssh_run "${SSH_OPTS[@]}" "$user@$address" 'if [ "$(id -u)" -eq 0 ]; then exec bash -s; else exec sudo -n bash -s; fi' 2>/dev/null)"; then
       reach=false; why="can't reach $user@$address over SSH"
     else reach=true; fi
     if [[ "$reach" == true ]]; then
@@ -12061,16 +12474,28 @@ EOF
 EOF
   # Each secret goes to this one step, as an environment variable of its own name.
   if [[ "$CI_BUNDLE_MODE" != 1 && -z "${CI_CHECK_ONLY:-}" ]]; then ci_env_block "        " "${2:-}"; fi
+  if [[ "$CI_BUNDLE_MODE" == 1 && -z "${CI_CHECK_ONLY:-}" ]]; then
+    local registry_var indent="        env:"
+    while IFS= read -r registry_var; do
+      [[ "$registry_var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+      if [[ -n "$indent" ]]; then echo "$indent"; indent=""; fi
+      # shellcheck disable=SC2016 # expanded by GitHub Actions
+      printf '          HITCHLAUNCH_CI_REGISTRY_%s: ${{ secrets.%s }}\n' "$registry_var" "$registry_var"
+    done < <(tfvars_map "$PROJECT/apps.tfvars" registries password_env | cut -f2 | sort -u)
+  fi
 }
 github_workflows() {
-  local base="$1" cron="11,41 * * * *" every="half hour" visibility trigger="" contents=read waitenv=""
+  local base="$1" cron="11,41 * * * *" every="half hour" visibility trigger="" contents=read waitenv="" window="${CI_WAIT_WINDOW:-}"
   local minutes=$'A run takes a minute or two. A public repository runs them for free; a private one on\n# GitHub Free has 2,000 minutes a month, about 20 days of runs every half hour.'
   visibility="$(cd "$base" && gh repo view --json visibility -q .visibility 2>/dev/null)" || visibility=""
   if [[ "$visibility" == "PUBLIC" ]]; then
     cron="4,19,34,49 * * * *" every="quarter of an hour" minutes="A run keeps trying for 15 minutes, which a public repository runs for free."
     # GitHub starts scheduled runs late, sometimes hours apart: a run that keeps trying
     # makes the most of each one.
-    waitenv=$'    env:\n      HITCHLAUNCH_CAPACITY_TIMEOUT: "900" # Retry window in seconds.\n'
+    window="${window:-900}"
+  fi
+  if [[ -n "$window" ]]; then
+    waitenv="$(printf '    env:\n      HITCHLAUNCH_CAPACITY_TIMEOUT: "%s" # Retry window in seconds.' "$window")"$'\n'
   fi
   mkdir -p "$base/.github/workflows"
   # A state kept in a branch of this repository is pushed by the jobs.
@@ -12086,8 +12511,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: $contents # Write only for Git-backed state.$(ci_oidc_perm)
-  actions: write # to turn this workflow off when the wait is over
+  contents: read
 
 # One attempt at a time. A run of hitchlaunch.yml may go alongside: a deploy only reads the
 # state, and an apply of a stack CI waits for stops before it changes anything.
@@ -12096,6 +12520,9 @@ concurrency:
 
 jobs:
   wait:
+    permissions:
+      contents: $contents # Write only for Git-backed state.
+      actions: write # Turn this workflow off when the wait is over.$(ci_oidc_perm '      ')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 ${waitenv}    steps:
@@ -12462,7 +12889,7 @@ ci_pin_project_name() {
 }
 
 ci_init() {
-  local where="github" base a given=0 pipeline=0 secrets=ask jobs="provision,ci,cd" state_kind="" first_run=ask journey=ask
+  local where="github" base a given=0 pipeline=0 secrets=ask jobs="provision,ci,cd" state_kind="" first_run=ask journey=ask CI_WAIT_WINDOW=""
   for a in "$@"; do
     case "$a" in
       --state=*)       state_kind="${a#--state=}"
@@ -12471,6 +12898,8 @@ ci_init() {
       --no-first-run)  first_run=no ;;
       --journey)       journey=yes ;;
       --no-journey)    journey=no ;;
+      --wait-window=*) CI_WAIT_WINDOW="${a#--wait-window=}"
+                       [[ "$CI_WAIT_WINDOW" =~ ^(0|[1-9][0-9]{0,2})$ && $CI_WAIT_WINDOW -le 900 ]] || die "ci init: --wait-window takes 0 to 900 seconds" ;;
       --jobs=*)        jobs="${a#--jobs=}"
                        [[ "$jobs" =~ ^(provision|ci|cd|watch|graph)(,(provision|ci|cd|watch|graph))*$ ]] || die "ci init: --jobs takes provision, ci, cd, watch and graph, separated by commas" ;;
       --set-secrets)   secrets="set" ;;
@@ -12520,7 +12949,7 @@ ci_oidc_on() { [[ -n "$PROJECT" ]] && grep -qx "$1" "$PROJECT/oidc" 2>/dev/null;
 
 # ci_oidc_perm: the permission a workflow needs for it, as the end of a permissions line
 ci_oidc_perm() {
-  if [[ -n "$PROJECT" && -s "$PROJECT/oidc" ]]; then printf '\n  id-token: write # keyless sign-in to the cloud (hitchlaunch ci oidc)'; fi
+  if [[ -n "$PROJECT" && -s "$PROJECT/oidc" ]]; then printf '\n%sid-token: write # keyless sign-in to the cloud (hitchlaunch ci oidc)' "${1:-  }"; fi
 }
 
 # ci_oidc_steps: the sign-in steps of a job, for each cloud with OIDC
@@ -13008,7 +13437,7 @@ bundle_env() {
       printf '%s=%s\n' "$key" "${!key:-}"
     done < "$PROJECT/.env"
   fi
-  vars="CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID NORTHFLANK_API_TOKEN SCW_SECRET_KEY HITCHLAUNCH_NOTIFY $(tfvars_map "$PROJECT/apps.tfvars" registries password_env | cut -f2) $(compgen -v HITCHLAUNCH_STATE_ || true)"
+  vars="CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID NORTHFLANK_API_TOKEN SCW_SECRET_KEY HCLOUD_TOKEN HITCHLAUNCH_NOTIFY $(tfvars_map "$PROJECT/apps.tfvars" registries password_env | cut -f2) $(compgen -v HITCHLAUNCH_STATE_ || true)"
   for var in $vars; do
     [[ -n "${!var:-}" && "$seen" != *" $var "* ]] || continue
     seen="$seen$var "
@@ -13021,13 +13450,25 @@ bundle_env() {
 
 # make_bundle: $TMP/bundle.b64, everything a CI job needs that stays out of git
 make_bundle() {
-  local base s f entry path full
+  local base s f entry path full expires
   base="$(dirname "$PROJECT")"
   BUNDLED=()
-  echo "hitchlaunch-bundle 1" > "$TMP/bundle"
+  printf 'hitchlaunch-bundle 1\n' > "$TMP/bundle"
   bundle_ssh_key
   bundle_oci
   bundle_env > "$TMP/bundle.env"
+  expires="$(
+    {
+      service_token_expiries | awk '{print $2}'
+      jq -Rr '
+        capture("^[^=]+=[^.]+\\.(?<payload>[A-Za-z0-9_-]+)\\.[A-Za-z0-9_-]+$")
+        | .payload | gsub("-"; "+") | gsub("_"; "/")
+        | try (@base64d | fromjson | .exp) catch empty
+        | select(type == "number" and . > 0) | floor
+      ' "$TMP/bundle.env"
+    } | awk 'NR == 1 || $1 < earliest {earliest = $1} END {if (NR) print earliest}'
+  )"
+  printf 'M %s %s\n' "$(date +%s)" "${expires:-0}" >> "$TMP/bundle"
   bundle_put "project/${PROJECT##*/}/.env" "$TMP/bundle.env"
   for s in $(project_stacks); do
     for f in terraform.tfvars approved.json; do
@@ -13115,6 +13556,7 @@ ci_mask() {
 # already and differs is kept, unless --force.
 ci_restore() {
   local base line path dest n=0 kept=0 value force=0 envs=()
+  local created=0 expires=0 now summary
   case "${1:-}" in
     "")      ;;
     --force) force=1 ;;
@@ -13130,6 +13572,10 @@ ci_restore() {
     || die "ci restore: HITCHLAUNCH_BUNDLE isn't a bundle hitchlaunch can read (hitchlaunch ci secrets makes one)"
   [[ "$(head -1 "$TMP/restore")" == "hitchlaunch-bundle 1" ]] || die "ci restore: HITCHLAUNCH_BUNDLE comes from another hitchlaunch version; make it again with hitchlaunch ci secrets"
   while IFS= read -r line; do
+    if [[ "$line" =~ ^M\ ([0-9]{1,11})\ ([0-9]{1,11})$ ]]; then
+      created="${BASH_REMATCH[1]}" expires="${BASH_REMATCH[2]}"
+      continue
+    fi
     [[ "$line" == "F "* ]] || continue
     path="${line#F }"
     IFS= read -r value || die "ci restore: the bundle ends in the middle of $path"
@@ -13149,6 +13595,14 @@ ci_restore() {
     n=$((n + 1))
   done < "$TMP/restore"
   ci_mask ${envs[@]+"${envs[@]}"}
+  now="$(date +%s)"
+  summary="CI bundle age: unknown (no creation time)"
+  if [[ $created -gt 0 && $created -le $now ]]; then summary="CI bundle age: $(fmt_duration "$((now - created))")"; fi
+  if [[ $expires -gt 0 ]]; then
+    summary="$summary. Earliest known token expiry when bundled: $(fmt_time "$expires")"
+  fi
+  log "$summary"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n\n' "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
   if [[ $kept -eq 0 ]]; then log "restored $n files from HITCHLAUNCH_BUNDLE"; else log "restored $n files from HITCHLAUNCH_BUNDLE, and kept $kept that were there"; fi
 }
 
@@ -13204,7 +13658,7 @@ ci_start() {
 }
 
 ci_wait() {
-  local stack="" plan="" cancel=0 approval tfvars where
+  local stack="" plan="" cancel=0 approval tfvars where runs id
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --plan)   [[ $# -gt 1 ]] || die "ci wait: --plan takes a file"; plan="$2"; shift ;;
@@ -13222,24 +13676,26 @@ ci_wait() {
   where="$(ci_where)"
   [[ -n "$where" ]] || die "ci wait: the project has no hitchlaunch workflow yet: hitchlaunch ci init writes it; commit and push it first"
   approval="$(config_dir "$stack")/approved.json"
-  resolve_env_refs
   if [[ $cancel -eq 1 ]]; then
     [[ -f "$approval" ]] || die "ci wait: CI isn't waiting for $stack: there is no $(rel "$approval")"
-    rm -f "$approval"
     if [[ "$where" == "github" ]]; then
-      # Preserve CI credentials when cancelling a wait.
-      if (cd "$(dirname "$PROJECT")" && gh workflow disable "$CI_WAIT_WORKFLOW") >/dev/null 2>&1; then
-        log "$stack: CI stopped waiting: $CI_WAIT_WORKFLOW is off. HITCHLAUNCH_BUNDLE is untouched; its old approval does nothing while the workflow is off, and the next ci wait replaces it"
-      else
-        make_bundle
-        upload_bundle
-        log "$stack: CI stopped waiting: HITCHLAUNCH_BUNDLE approves no plan of it any more (couldn't turn $CI_WAIT_WORKFLOW off with gh, so turn it off by hand)"
-      fi
+      (cd "$(dirname "$PROJECT")" && gh workflow disable "$CI_WAIT_WORKFLOW") \
+        || die "ci wait: couldn't disable $CI_WAIT_WORKFLOW. Check your Actions permissions and try again"
+      runs="$(cd "$(dirname "$PROJECT")" && gh run list --workflow "$CI_WAIT_WORKFLOW" --json databaseId,status)" \
+        || die "ci wait: the schedule is off, but gh couldn't check for an active run. Try again before applying locally"
+      for id in $(jq -r '.[] | select(.status != "completed") | .databaseId' <<< "$runs"); do
+        (cd "$(dirname "$PROJECT")" && gh run cancel "$id" && gh run watch "$id") \
+          || die "ci wait: couldn't confirm run $id stopped. Try again before applying locally"
+      done
+      rm -f "$approval"
+      log "$stack: CI stopped waiting: $CI_WAIT_WORKFLOW is off. HITCHLAUNCH_BUNDLE is untouched; its old approval does nothing while the workflow is off, and the next ci wait replaces it"
     else
+      rm -f "$approval"
       log "$stack: put hitchlaunch ci secrets --print into HITCHLAUNCH_BUNDLE, and turn the pipeline schedule off"
     fi
     return 0
   fi
+  resolve_env_refs
   # Without a plan, a wait CI has an approval for goes on: after a stop, or a cancel of the
   # workflow by hand.
   if [[ -z "$plan" && -f "$approval" ]]; then
@@ -13465,33 +13921,38 @@ cmd_test() { # cmd_test [folder...]: folders are relative to the checkout; `test
 cmd_fmt() { need_tf; "$TF" fmt -recursive "$@" "$ROOT/shared" "$ROOT/providers" "$ROOT/hybrid" "$ROOT/catalog" "$ROOT/deploy" "$ROOT/examples"; }
 
 main() {
-  local cmd="${1:-help}"; shift || true
+  local cmd="${1:-help}" registry_override; shift || true
   case "$cmd" in
     deploy|up) if deploy_notify_on; then NOTIFY_CMD="$cmd"; NOTIFY_TARGET="$(notify_target "$cmd" "$@")"; fi ;;
   esac
   find_project
-  if [[ -n "${HITCHLAUNCH_PROJECT:-}" && -z "$PROJECT" && "$cmd" != "init" && "$cmd" != "setup" ]]; then
+  if [[ -n "${HITCHLAUNCH_PROJECT:-}" && -z "$PROJECT" && "$cmd" != "init" && "$cmd" != "setup" && "$cmd" != "migrate-from-freelunch" ]]; then
     die "HITCHLAUNCH_PROJECT=$HITCHLAUNCH_PROJECT has no .hitchlaunch folder (run hitchlaunch init there)"
   fi
   case "$cmd" in
-    version|upgrade|help|-h|--help) ;;
+    version|upgrade|migrate-from-freelunch|help|-h|--help) ;;
     *) switch_version "$cmd" "$@" ;;
   esac
+  # Empty GitHub secrets leave the bundled credential available.
+  for registry_override in $(compgen -v HITCHLAUNCH_CI_REGISTRY_); do
+    [[ -z "${!registry_override:-}" ]] || export "${registry_override#HITCHLAUNCH_CI_REGISTRY_}=${!registry_override}"
+  done
   load_env_file "$(state_root)/.env"
   # Secrets from a store are read by the commands that use credentials (domain: add and
   # status; doctor reports on them; ci secrets and ci wait put them in the bundle).
   case "$cmd" in
-    plan|apply|destroy|deploy|status|up) resolve_env_refs ;;
+    plan|apply|destroy|deploy|status|up|rollback) resolve_env_refs ;;
   esac
   # Commands that read or change state start from the state store's copy when it is newer.
   case "$cmd" in
-    plan|apply|destroy|deploy|up|status|output|hybrid|inventory|trust) resolve_state_refs; sync_start "$cmd" "$@" ;;
+    plan|apply|destroy|deploy|up|rollback|status|output|hybrid|inventory|trust) resolve_state_refs; sync_start "$cmd" "$@" ;;
   esac
   case "$cmd" in
     init)                 cmd_init "$@" ;;
     setup)                cmd_setup "$@" ;;
     version)              cmd_version "$@" ;;
     upgrade)              cmd_upgrade "$@" ;;
+    migrate-from-freelunch) cmd_migrate_freelunch "$@" ;;
     state)                resolve_state_refs; cmd_state "$@" ;;
     ci)                   cmd_ci "$@" ;;
     deploy)               cmd_deploy "$@" ;;

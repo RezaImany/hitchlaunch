@@ -671,10 +671,19 @@ case "$url" in
         service="${service##*/}"
         touch "$nf/restarted-$service"
         respond 200 '{"data":{}}' ;;
+      "POST /projects/"*/services/cloudflared/pause)
+        [[ -f "$nf/services/$project/cloudflared.json" ]] || { nf_missing Service; exit 0; }
+        touch "$nf/services/$project/cloudflared.paused"
+        respond 200 '{"data":{}}' ;;
+      "POST /projects/"*/services/cloudflared/resume)
+        rm -f "$nf/services/$project/cloudflared.paused"
+        respond 200 '{"data":{}}' ;;
       "GET /projects/"*/services/*)
         service="${path##*/}"
         if [[ -f "$nf/services/$project/$service.json" ]]; then
-          respond 200 "$(jq -c --arg st "$(nf_deployment "$service")" --arg p "$project" '{data: {id: .name, name: .name, description, status: {deployment: {status: $st, reason: "DEPLOYING"}}, ports: [.ports[]? | {name, internalPort, public, dns: (if .public then "\(.name)--\($p)--team.code.run" else null end)}]}}' "$nf/services/$project/$service.json")"
+          instances=1
+          [[ ! -f "$nf/services/$project/$service.paused" ]] || instances=0
+          respond 200 "$(jq -c --arg st "$(nf_deployment "$service")" --arg p "$project" --argjson instances "$instances" '{data: {id: .name, name: .name, description, deployment: {instances: $instances}, status: {deployment: {status: $st, reason: "DEPLOYING"}}, ports: [.ports[]? | {name, internalPort, public, dns: (if .public then "\(.name)--\($p)--team.code.run" else null end)}]}}' "$nf/services/$project/$service.json")"
         else nf_missing Service; fi ;;
       "GET /projects/"*/services)
         [[ -f "$nf/projects/$project.json" ]] || { nf_missing Project; exit 0; }
@@ -2091,6 +2100,20 @@ test_deploy_copies_files_and_starts_apps() {
   contains "$out" "example/api:1.0 = sha256:digest-of-api"
   contains "$out" "example/cloudflared:1.0 = sha256:digest-of-cloudflared"
   contains "$(grep '^docker' "$p/fake.log" | tail -1)" "docker logout ghcr.io"
+}
+
+test_ssh_agent_stall_reports_an_unreachable_host() {
+  local p="$WORK/agent-stall" out
+  doctor_project "$p"
+  echo "203.0.113.10 $(cut -d' ' -f1,2 "$WORK/hostkey.pub")" > "$p/.hitchlaunch/known_hosts"
+  mkdir "$p/bin"
+  printf '#!/usr/bin/env bash\nexec /bin/sleep 30\n' > "$p/bin/ssh-add"
+  chmod +x "$p/bin/ssh-add"
+  out="$(PATH="$p/bin:$PATH" SSH_AUTH_SOCK="$p/agent.sock" HITCHLAUNCH_SSH_AGENT_TIMEOUT=1 status_in "$p")"
+  contains "$out" "the local SSH agent timed out"
+  out="$(PATH="$p/bin:$PATH" SSH_AUTH_SOCK="$p/agent.sock" HITCHLAUNCH_SSH_KEY="$p/deploy.key" status_in "$p")"
+  lacks "$out" "the local SSH agent timed out"
+  grep -q 'ssh .*IdentityAgent=none' "$p/fake.log"
 }
 
 # deploy asks the registry first, so an image without a build for the host never gets there.
@@ -4831,6 +4854,13 @@ test_capacity_looks_for_a_vm_whose_launch_answer_was_lost() {
   contains "$out" "The VM main exists (ocid1.instance.oc1..i1), but importing it into the state failed"
   contains "$out" "import -input=false"
   contains "$out" "'ocid1.instance.oc1..i1'"
+  rm "$p/fake.log"*
+  if out="$(FAKE_INSTANCES='{"data":[{"id":"ocid1.instance.oc1..i1"},{"id":"ocid1.instance.oc1..i2"}]}' FAKE_APPLY="post ok" FAKE_PLAN="$plan" apply_in "$p" oci --wait-for-capacity 2>&1)"; then
+    echo "the wait should not pick between two instances of the same name"
+    return 1
+  fi
+  contains "$out" "More than one OCI instance is named main"
+  fails grep -q ' import ' "$p/fake.log"
 }
 
 # After a long run of failures the wait suggests the Pay As You Go upgrade, what it asks of the card
@@ -6368,6 +6398,7 @@ test_ci_secrets_bundle_what_git_leaves_out() {
   cp "$p/.hitchlaunch/apps.tfvars" "$p/.hitchlaunch/state.local.tfbackend" "$q/.hitchlaunch/"
   out="$(cd "$q" && HOME="$q/home" HITCHLAUNCH_BUNDLE="$bundle" "$CLI" ci restore 2>&1)"
   contains "$out" "restored 8 files from HITCHLAUNCH_BUNDLE"
+  contains "$out" "CI bundle age:"
   cmp "$p/.hitchlaunch/oci/terraform.tfvars" "$q/.hitchlaunch/oci/terraform.tfvars"
   cmp "$p/.hitchlaunch/cloudflare/terraform.tfvars" "$q/.hitchlaunch/cloudflare/terraform.tfvars"
   cmp "$p/.hitchlaunch/api.env" "$q/.hitchlaunch/api.env"
@@ -6414,6 +6445,18 @@ test_ci_secrets_bundle_what_git_leaves_out() {
   rm "$p/.hitchlaunch/state.local.tfbackend"
   if out="$(ci_in "$p" ci secrets --print 2>&1)"; then echo "ci secrets should have failed"; return 1; fi
   contains "$out" "hitchlaunch state init git (or oci, r2, b2, gitlab)"
+}
+
+test_ci_bundle_registry_secret_overrides_the_bundled_token() {
+  local p="$WORK/registry-override"
+  new_project "$p"
+  state_store "$p"
+  printf 'GHCR_TOKEN=bundled-token\n' >> "$p/.hitchlaunch/.env"
+  ci_in "$p" ci init --bundle >/dev/null 2>&1
+  grep -Fq 'HITCHLAUNCH_CI_REGISTRY_GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}' "$p/.github/workflows/hitchlaunch.yml"
+  HITCHLAUNCH_CI_REGISTRY_GHCR_TOKEN=rotated-token deploy_in "$p" >/dev/null 2>&1
+  grep -qx 'stdin: rotated-token' "$p/fake.log"
+  lacks "$(cat "$p/fake.log")" bundled-token
 }
 
 # With no bundle, each workflow step gets the secrets as variables of their own names, and
@@ -7108,6 +7151,9 @@ test_ci_init_writes_the_workflows() {
   ci_in "$p" ci init >/dev/null 2>&1
   fails grep -q 'HITCHLAUNCH_CAPACITY_TIMEOUT' "$wait"
   rm -r "$p/.github"
+  ci_in "$p" ci init --wait-window=300 >/dev/null 2>&1
+  grep -q 'HITCHLAUNCH_CAPACITY_TIMEOUT: "300"' "$wait"
+  rm -r "$p/.github"
   mkdir -p "$p/.github/workflows" && touch "$p/.github/workflows/image.yml"
   FAKE_VISIBILITY=PUBLIC ci_in "$p" ci init >/dev/null 2>&1
   grep -q '    workflows: \[image\]' "$p/.github/workflows/hitchlaunch.yml"
@@ -7535,7 +7581,7 @@ test_status_and_doctor_show_credit_expiry() {
   # A fallback with no stack to make is a problem.
   printf 'paid_fallback = "hetzner"\n' > "$p/.hitchlaunch/billing.tfvars"
   out="$(FAKE_A1_USED=0 doctor_in "$p" 2>&1 || true)"
-  contains "$out" "  fail  paid_fallback hetzner has no stack to make"
+  contains "$out" "  fail  paid_fallback hetzner has no terraform.tfvars yet"
 }
 
 # A host that has room is used, its keys are pinned from the console and the app goes there.
@@ -7601,21 +7647,25 @@ test_up_moves_to_the_preferred_target_when_it_has_room() {
 }
 
 test_up_makes_the_new_tunnel_first_and_moves_the_routes_after_the_deploy() {
-  local p="$WORK/up-tunnel-move" out first second
+  local p="$WORK/up-tunnel-move" out first second cleanup pause
   up_project "$p" oci northflank
   FAKE_UP="oci=capacity northflank=ok" up_in "$p" >/dev/null 2>&1
   : > "$p/fake.log"; rm -f "$p"/fake.log.*.n
-  out="$(TEST_CF_TOKEN=cf-token FAKE_ZONES="example.com:active" FAKE_UP="oci=ok cloudflare=ok,connections,ok" HITCHLAUNCH_TUNNEL_INTERVAL=0 up_in "$p" 2>&1)" || { echo "$out" >&2; return 1; }
+  out="$(TEST_CF_TOKEN=cf-token FAKE_ZONES="example.com:active" FAKE_UP="oci=ok cloudflare=ok,ok,connections,ok" HITCHLAUNCH_TUNNEL_INTERVAL=0 up_in "$p" 2>&1)" || { echo "$out" >&2; return 1; }
   contains "$out" "cloudflared on oci-main is connected (healthy)"
   contains "$out" "up: making the tunnel of oci-main first; the address keeps going to northflank-main until oci-main runs the app"
   contains "$out" "Cloudflare won't delete the old tunnel while it has connections; waiting (try 1 of 10)"
   contains "$out" "oci-main: https://api.example.com"
-  equals "$(grep -c 'providers/cloudflare/stack apply' "$p/fake.log")" 3
+  equals "$(grep -c 'providers/cloudflare/stack apply' "$p/fake.log")" 4
   first="$(grep -n 'providers/cloudflare/stack apply' "$p/fake.log" | sed -n 1p)"
   second="$(grep -n 'providers/cloudflare/stack apply' "$p/fake.log" | sed -n 2p)"
   contains "$first" '-target=module.tunnel.cloudflare_zero_trust_tunnel_cloudflared.host["oci-main"]'
   contains "$first" '-target=module.tunnel.data.cloudflare_zero_trust_tunnel_cloudflared_token.host["oci-main"]'
-  lacks "$second" "-target"
+  cleanup="$(grep -n 'providers/cloudflare/stack apply' "$p/fake.log" | sed -n 3p)"
+  contains "$second" "-target=module.tunnel.cloudflare_dns_record.route"
+  lacks "$cleanup" "-target"
+  pause="$(grep -n 'POST /projects/.*/services/cloudflared/pause' "$p/fake.log")"
+  [[ "${second%%:*}" -lt "${pause%%:*}" && "${pause%%:*}" -lt "${cleanup%%:*}" ]]
   # the deploy (ssh to the host) comes between the targeted apply and the one that moves the routes
   awk -v a="${first%%:*}" -v b="${second%%:*}" 'NR > a && NR < b && /^ssh /' "$p/fake.log" | grep -q .
 }
@@ -7640,7 +7690,7 @@ test_rollback_moves_the_app_back_after_a_stuck_move() {
   up_project "$p" oci northflank
   FAKE_UP="oci=capacity northflank=ok" up_in "$p" >/dev/null 2>&1
   rm -f "$p"/fake.log.*.n
-  FAKE_UP="oci=ok cloudflare=ok,connections" HITCHLAUNCH_TUNNEL_RETRIES=0 HITCHLAUNCH_TUNNEL_INTERVAL=0 up_in "$p" >/dev/null 2>&1 || rc=$?
+  FAKE_UP="oci=ok cloudflare=ok,ok,connections" HITCHLAUNCH_TUNNEL_RETRIES=0 HITCHLAUNCH_TUNNEL_INTERVAL=0 up_in "$p" >/dev/null 2>&1 || rc=$?
   equals "$rc" 1
   grep -qx 'from=northflank-main' "$p/.hitchlaunch/up-move.state"
   grep -qx 'to=oci-main' "$p/.hitchlaunch/up-move.state"
@@ -7995,10 +8045,10 @@ test_up_says_what_to_run_when_the_old_tunnel_wont_go() {
   up_project "$p" oci northflank
   FAKE_UP="oci=capacity northflank=ok" up_in "$p" >/dev/null 2>&1
   rm -f "$p"/fake.log.*.n
-  out="$(FAKE_UP="oci=ok cloudflare=ok,connections" HITCHLAUNCH_TUNNEL_RETRIES=2 HITCHLAUNCH_TUNNEL_INTERVAL=0 up_in "$p" 2>&1)" || rc=$?
+  out="$(FAKE_UP="oci=ok cloudflare=ok,ok,connections" HITCHLAUNCH_TUNNEL_RETRIES=2 HITCHLAUNCH_TUNNEL_INTERVAL=0 up_in "$p" 2>&1)" || rc=$?
   equals "$rc" 1
   contains "$out" "waiting (try 2 of 2)"
-  contains "$out" "The app already runs on the new host; hitchlaunch apply cloudflare finishes the move"
+  contains "$out" "the routes are on the new tunnel, but Cloudflare cleanup failed"
 }
 
 # While the preferred target is full, the target that runs the app is kept up to date.
@@ -8139,8 +8189,7 @@ test_platform_quotas_are_no_room() {
   contains "$out" "scaleway: no quota left for the namespace sunbird in fr-par (403): quota_exceeded"
 }
 
-# An app with a volume keeps to the target that runs it: its data doesn't move, so a target
-# above it isn't tried until --move says the data may be left behind.
+# A move off a container platform needs a snapshot or archive for every data-bearing app.
 test_up_keeps_an_app_with_data_where_it_is() {
   local p="$WORK/up-data" out
   up_project "$p" oci northflank
@@ -8151,10 +8200,22 @@ test_up_keeps_an_app_with_data_where_it_is() {
   contains "$out" "up: the app keeps data in a volume, which stays on northflank, so oci aren't tried (hitchlaunch up --move copies the data to the target it uses, and tries them)"
   lacks "$out" "up: making oci"
   fails grep -q 'providers/oci/stack apply' "$p/fake.log"
-  out="$(FAKE_UP="oci=ok" up_in "$p" --move 2>&1)"
-  contains "$out" "up: the data stays on northflank: volumes on a container platform aren't copied over SSH"
+  if out="$(FAKE_UP="oci=ok" up_in "$p" --move 2>&1)"; then echo "the move should need backup data"; return 1; fi
+  contains "$out" "volumes on northflank need an off-server snapshot"
   contains "$out" "up: making oci"
-  contains "$out" "up: northflank still runs the app, unused now"
+  equals "$(jq -r '.outputs.routes.value["api.example.com"].host' "$p/.hitchlaunch/cloudflare/terraform.tfstate")" northflank-main
+  mkdir -p "$p/export/api" "$p/snapshot" "$p/host/volumes/api_results/_data"
+  echo ledger > "$p/snapshot/example.db"
+  tar czf "$p/export/api/api_results.tar.gz" -C "$p/snapshot" .
+  : > "$p/fake.log"
+  out="$(FAKE_UP="oci=ok" up_in "$p" --volume-backups "$p/export" 2>&1)" || { echo "$out"; return 1; }
+  equals "$(cat "$p/host/volumes/api_results/_data/example.db")" ledger
+  equals "$(jq -r '.outputs.routes.value["api.example.com"].host' "$p/.hitchlaunch/cloudflare/terraform.tfstate")" oci-main
+  local staged healthy dns
+  staged="$(grep -n 'docker compose create @ api' "$p/fake.log" | cut -d: -f1)"
+  healthy="$(grep -n 'docker compose up -d --remove-orphans --wait --wait-timeout 180 @ api' "$p/fake.log" | cut -d: -f1)"
+  dns="$(grep -n 'target=module.tunnel.cloudflare_dns_record.route' "$p/fake.log" | cut -d: -f1)"
+  [[ "$staged" -lt "$healthy" && "$healthy" -lt "$dns" ]]
 }
 
 # A CI run has nobody to look at a host key, so it doesn't trust the first one it sees.
@@ -8361,7 +8422,42 @@ test_git_state_store_keeps_the_state_in_a_branch() {
   sed -i.bak 's/^HITCHLAUNCH_STATE_PASSPHRASE=.*/HITCHLAUNCH_STATE_PASSPHRASE=another passphrase entirely/' "$q/.hitchlaunch/.env" && rm "$q/.hitchlaunch/.env.bak"
   rm "$q/.hitchlaunch/oci/terraform.tfstate"*
   if out="$(in_dir "$q" "$CLI" output oci 2>&1)"; then echo "output should have failed"; return 1; fi
-  contains "$out" "doesn't open with HITCHLAUNCH_STATE_PASSPHRASE"
+  contains "$out" "Check HITCHLAUNCH_STATE_PASSPHRASE"
+}
+
+test_migrates_freelunch_configuration_and_reads_legacy_state() {
+  local p="$WORK/legacy" legacy="$WORK/legacy-tofu" encryption out
+  is_opentofu || return 0
+  new_project "$p"
+  state_store "$p"
+  mkdir "$legacy"
+  printf 'terraform {\n  backend "local" {}\n}\n' > "$legacy/main.tf"
+  encryption='key_provider "pbkdf2" "freelunch" {
+  passphrase = "correct horse battery staple"
+}
+method "aes_gcm" "freelunch" {
+  keys = key_provider.pbkdf2.freelunch
+}
+state {
+  method = method.aes_gcm.freelunch
+}'
+  TF_ENCRYPTION="$encryption" "$REAL_TF" -chdir="$legacy" init -input=false \
+    -backend-config="path=$p-store/oci.tfstate" >/dev/null
+  TF_ENCRYPTION="$encryption" "$REAL_TF" -chdir="$legacy" state push "$p/.hitchlaunch/oci/terraform.tfstate"
+  mv "$p/.hitchlaunch" "$p/.freelunch"
+  sed 's/^HITCHLAUNCH_/FREELUNCH_/' "$p/.freelunch/.env" > "$p/.freelunch/old.env"
+  mv "$p/.freelunch/old.env" "$p/.freelunch/.env"
+  printf 'FREELUNCH_SSH_KEY=keychain:freelunch-deploy\n' >> "$p/.freelunch/.env"
+  in_dir "$p" "$CLI" migrate-from-freelunch --dry-run
+  absent "$p/.hitchlaunch"
+  in_dir "$p" "$CLI" migrate-from-freelunch
+  absent "$p/.freelunch"
+  grep -qx 'HITCHLAUNCH_SSH_KEY=keychain:freelunch-deploy' "$p/.hitchlaunch/.env"
+  rm "$p/.hitchlaunch/oci/terraform.tfstate"
+  out="$(in_dir "$p" "$CLI" state pull oci 2>&1)"
+  contains "$out" "took the store's state"
+  in_dir "$p" "$CLI" state push oci --force
+  grep -q '"key_provider.pbkdf2.hitchlaunch"' "$p-store/oci.tfstate"
 }
 
 test_git_state_store_needs_a_repository_and_opentofu() {
@@ -8385,7 +8481,10 @@ test_ci_init_lets_the_workflows_push_the_git_state() {
   in_dir "$p" "$CLI" state init git >/dev/null 2>&1
   ci_in "$p" ci init >/dev/null 2>&1
   wait="$p/.github/workflows/hitchlaunch-wait.yml"
-  grep -q '^  contents: write' "$wait"
+  grep -q '^  contents: read' "$wait"
+  grep -q '^      contents: write' "$wait"
+  grep -q '^      actions: write' "$wait"
+  fails grep -q '^  actions: write' "$wait"
   grep -q '^  contents: write' "$p/.github/workflows/hitchlaunch.yml"
   # Any other store needs read only.
   rm -r "$p/.github" "$p/.hitchlaunch/state.git.tfbackend"
