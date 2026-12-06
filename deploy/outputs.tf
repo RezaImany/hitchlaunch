@@ -108,7 +108,7 @@ output "platforms" {
 
 output "tunnel_tokens" {
   description = "cloudflared token for each target that has a tunnel."
-  value       = { for h in local.target_hosts : h => local.tokens[h] if contains(keys(local.tunnels), h) }
+  value       = { for h in local.target_hosts : h => local.tokens[h] if contains(keys(local.tokens), h) }
   sensitive   = true
 }
 

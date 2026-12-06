@@ -1,0 +1,27 @@
+variables:
+  - name: name_prefix
+    required: false
+    type: "string"
+    default: "\"hitchlaunch\""
+    description: "Prefix for the Hetzner server and firewall."
+  - name: location
+    required: true
+    type: "string"
+    description: "Hetzner location for the VM."
+  - name: server_type
+    required: true
+    type: "string"
+    description: "Hetzner server type, used to look up the VM's architecture."
+  - name: ssh_public_keys
+    required: true
+    type: "list(string)"
+    description: "Public keys cloud-init installs for the ubuntu user."
+  - name: ssh_source_cidrs
+    required: true
+    type: "list(string)"
+    description: "IPv4 or IPv6 networks allowed to connect over SSH."
+  - name: acknowledge_billable_resources
+    required: false
+    type: "bool"
+    default: "false"
+    description: "Permit the server and its primary IPs to incur charges."

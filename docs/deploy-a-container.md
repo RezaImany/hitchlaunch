@@ -675,6 +675,7 @@ as `myapp-oci-main`. The machine you deploy from has to be on the same tailnet.
 | `400-LimitExceeded ... vcn-count` | The tenancy's other VCNs count too (two are free). OCI goes on counting a deleted one for a few minutes, so after a destroy or a replacement, wait before you plan again. `hitchlaunch doctor` shows how many are left |
 | `deploy` waits for SSH and gives up | The VM's public IP in `hitchlaunch inventory`, `ssh_source_cidrs`, and your key (`HITCHLAUNCH_SSH_KEY`) |
 | `Permission denied (publickey)` | The key in `ssh_public_keys` must match the one `deploy` uses |
+| `the local SSH agent timed out` | Set `HITCHLAUNCH_SSH_KEY` to the private deploy key or restart the agent |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | If you recreated the VM with the same IP, remove its line from `.hitchlaunch/known_hosts` (`ssh-keygen -R <ip> -f .hitchlaunch/known_hosts`) and pin the new keys with `hitchlaunch trust <host>`. If you didn't, stop: something else answers at that address |
 | `is built for linux/amd64 only, but oci-main is linux/arm64` | Build the image for the host too: `docker buildx build --platform linux/amd64,linux/arm64 --push`, or the workflow from `hitchlaunch init --image-workflow` |
 | `the registry won't show <image>` | Check the tag. A private image needs its registry under `registries` in `apps.tfvars`, with a token that can read it (`read:packages` on GHCR) |

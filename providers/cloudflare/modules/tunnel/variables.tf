@@ -72,6 +72,12 @@ variable "routes" {
   }
 }
 
+variable "retained_tunnel_hosts" {
+  description = "Hosts whose tunnels are kept until traffic is switched to their replacement."
+  type        = set(string)
+  default     = []
+}
+
 variable "session_duration" {
   description = "How long an Access login lasts."
   type        = string

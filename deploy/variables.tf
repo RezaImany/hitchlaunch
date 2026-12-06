@@ -180,6 +180,12 @@ variable "mesh" {
   default = {}
 }
 
+variable "rollback_from" {
+  description = "Move apps assigned to this host back to default_host during rollback."
+  type        = string
+  default     = null
+}
+
 variable "default_host" {
   description = "Where apps without a host go: <provider>-<instance>. bin/hitchlaunch sets it to the first deployed target of the project (targets in apps.tfvars)."
   type        = string

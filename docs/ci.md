@@ -184,6 +184,12 @@ The workflows use the [HitchLaunch action](../action.yml). It installs the confi
 OpenTofu or Terraform version, restores credentials, and runs the command with the version
 from `.hitchlaunch/version`.
 
+If an existing workflow uses recursive checkout for a private HitchLaunch submodule,
+switch that job to the workflow from `hitchlaunch ci init` and use a released HitchLaunch
+tag. The generated checkout downloads the project, and the released action supplies
+HitchLaunch. A private fork kept as a submodule needs credentials with read access to
+that fork and a pinned commit that remains reachable.
+
 `hitchlaunch upgrade` refuses while a wait for capacity is running in the project (`--force`
 upgrades anyway): bash reads a script as it runs, so replacing HitchLaunch under a wait can break
 it. This also holds for a project that keeps HitchLaunch as a submodule: do not update the
@@ -224,6 +230,13 @@ State never goes in it: CI takes that from the store. Run `hitchlaunch ci secret
 after you change any of those files, so CI has the same as you. In a job, the values of the
 env files are masked in the log.
 
+With the GitHub bundle workflow, a repository secret named by a registry's `password_env`
+overrides its bundled password. Rotate that credential with `gh secret set <name>`.
+Existing bundle workflows need the environment entries emitted by `ci init --bundle`.
+The restore step shows the bundle's age and the earliest expiry HitchLaunch found in
+bundled JWTs or Cloudflare service-token state when it built the bundle. Opaque registry
+tokens carry no expiry that HitchLaunch can read.
+
 ## 4. Wait for capacity in GitHub Actions
 
 Review the plan here, then hand the wait over:
@@ -257,18 +270,19 @@ hitchlaunch ci wait oci --cancel
 
 While CI waits for a stack, HitchLaunch doesn't apply or destroy that stack here, since both
 could make the host. Once the state shows the host, `hitchlaunch status` says the wait is
-over, and the stack is yours again. `--cancel` stops the wait: it takes the approval out of
-the bundle and turns the workflow off.
+over, and the stack is yours again. `--cancel` turns the wait workflow off. The next
+`ci wait` replaces the approval when it starts a new wait.
 
 A run takes a minute or two. In a public repository GitHub runs them for free; a private
 one on GitHub Free has 2,000 minutes a month, which lasts about 20 days of a run every half
 hour. Change the `cron` line to wait less often. The schedule is a wish, not a promise:
 GitHub starts scheduled runs when it has room, so a run can come an hour or two late, and
 now and then not at all. Scheduled runs of a repository that sits idle have been seen
-about every four hours, which makes 62 attempts a fortnight rather than 48 a day. A run
-tries every availability domain that offers the shape before it ends, but for a wait that
-must not depend on GitHub's mood, use a machine of your own that stays on (`hitchlaunch apply --wait-for-capacity --detach` on an always-on box). On OCI, a tenancy on the free trial gets A1 capacity far less readily than a Pay As
-You Go one; upgrading keeps Always Free resources free.
+about every four hours, which makes 62 attempts a fortnight rather than 48 a day.
+`ci init --wait-window=300` gives each run five minutes to retry. This also works for
+private repositories, where a longer retry window uses more Actions minutes. A detached
+wait on an always-on machine can keep trying between scheduled runs. See
+`hitchlaunch apply --wait-for-capacity --detach`.
 
 ## 5. Deploy from GitHub Actions
 
@@ -417,14 +431,14 @@ free-trial credits and free domains of `.hitchlaunch/billing.tfvars`, as `credit
 |---|---|
 | `HITCHLAUNCH_STATE_PASSPHRASE is not set` | `.hitchlaunch/.env` lacks the passphrase, here or in the bundle. `state init` writes one; for a store you set up yourself, add one of 16 characters or more |
 | `the store's copy isn't encrypted yet` | The passphrase came after the first copy. `hitchlaunch state push oci --force` replaces it with an encrypted one |
-| `doesn't open with HITCHLAUNCH_STATE_PASSPHRASE` | Another passphrase encrypted it: the bundle or `.env` on one machine is out of date |
+| `the store's copy doesn't open` | Check the passphrase in `.env` or the bundle and confirm that the original state's provider is named `freelunch` or `hitchlaunch` |
 | `oci changed both here ... and in the store` | Two machines changed the stack at once. Compare both, then `state push --force` or `state pull --force` |
 | `key not active yet` | The Customer Secret Key `state init oci` made is minutes old and doesn't work on all of the store's servers yet. HitchLaunch tries again for 10 minutes after it was made; after that, run the command again shortly |
 | `the store turned down the key` | A key older than that is wrong or was deleted: compare `HITCHLAUNCH_STATE_AWS_ACCESS_KEY_ID` in `.hitchlaunch/.env` with Profile > Customer secret keys in the OCI console |
 | `CI waits for capacity for this stack` | `hitchlaunch ci wait` handed it to CI. Wait for it, or `hitchlaunch ci wait oci --cancel` |
 | `has changed since the plan was approved` | The tfvars in the bundle aren't the ones the plan was made with. Plan again, then `hitchlaunch ci wait` with the new plan |
 | `its host key isn't pinned` (in CI) | Pin it here (`hitchlaunch trust <host>`), then `hitchlaunch ci secrets` |
-| `couldn't turn hitchlaunch-wait.yml off` | The workflow lacks `permissions: actions: write`; turn it off in the Actions tab |
+| `couldn't turn hitchlaunch-wait.yml off` | Give the `wait` job `permissions: actions: write` or disable the workflow in the Actions tab |
 | A run waits for minutes before it starts, or comes hours late | GitHub starts scheduled runs late when it is busy, now and then not at all; the next one goes on |
 | `three runs in a row failed, so hitchlaunch-wait.yml is off` | Fix what the runs' logs show, then `hitchlaunch ci wait oci` turns it on again with the same approval |
 | `encrypting state takes OpenTofu` | `HITCHLAUNCH_TF` isn't OpenTofu: the message says what its `version` printed. With Terraform, set `HITCHLAUNCH_STATE_PASSPHRASE=none` |

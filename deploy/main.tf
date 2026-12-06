@@ -54,7 +54,7 @@ locals {
   known = setunion(keys(local.inventory), keys(local.platforms), [for h, o in var.hosts : h if o.address != null])
 
   # An app without a host goes where hitchlaunch up put the project (default_host).
-  app_host = { for name, a in var.apps : name => try(coalesce(a.host, var.default_host), "no host") }
+  app_host = { for name, a in var.apps : name => try(coalesce(a.host == var.rollback_from ? var.default_host : a.host, var.default_host), "no host") }
 
   apps = {
     for name, a in var.apps : name => {

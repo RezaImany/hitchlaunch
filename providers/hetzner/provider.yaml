@@ -2,15 +2,16 @@
 name: hetzner
 display_name: "Hetzner Cloud"
 category: vps
-status: planned
+status: ready
 layer: host
 terraform_provider: "hetznercloud/hcloud"
 iac: partner
 free_tier_type: none
 free_tier: "No free compute; low-cost Arm and x86 VMs; free DNS zones (managed by the same provider via hcloud_zone)"
 card_required: "yes"
+secrets: "HCLOUD_TOKEN=the project API token with read and write access (Hetzner Console > Security > API tokens)"
 url: "https://www.hetzner.com/cloud/"
-last_verified: "2026-10-18"
+last_verified: "2026-12-06"
 notes: "Recommended paid fallback when OCI has no A1 capacity. DNS hosting is free."
 sources:
   - "https://github.com/ripienaar/free-for-dev (2026-10-18)"
